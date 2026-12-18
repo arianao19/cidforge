@@ -11,11 +11,13 @@
 
 // mkdtemp makes a new directory only we can enter, so nothing planted at
 // a guessable name beforehand is used. Windows has no mkdtemp: there the
-// name only has to be new.
+// name, under %TEMP%, only has to be new.
 static void testdir_make(char *out, size_t cap, const char *name)
 {
 #ifdef _WIN32
-    snprintf(out, cap, "/tmp/%s.%ld", name, (long)getpid());
+    const char *tmp = getenv("TEMP");
+    snprintf(out, cap, "%s/%s.%ld", tmp && *tmp ? tmp : ".", name,
+             (long)getpid());
     if (mkdir(out, 0700) != 0) {
         perror(out);
         exit(1);

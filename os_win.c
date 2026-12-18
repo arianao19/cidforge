@@ -117,6 +117,14 @@ static bool wpath(const char *path, wchar_t *out)
                                                             : EINVAL;
         return false;
     }
+    // Already extended: Windows takes it as is, without turning / into \.
+    if (!wcsncmp(given, L"\\\\?\\", 4)) {
+        for (wchar_t *c = given; *c; c++)
+            if (*c == L'/')
+                *c = L'\\';
+        wcscpy(out, given);
+        return true;
+    }
     if (wcslen(given) < MAX_PATH - 12) {
         wcscpy(out, given);
         return true;
@@ -138,7 +146,12 @@ static bool wpath(const char *path, wchar_t *out)
 static int stat_handle(HANDLE h, struct os_stat *st)
 {
     memset(st, 0, sizeof *st);
-    if (GetFileType(h) != FILE_TYPE_DISK) {
+    // FILE_TYPE_UNKNOWN with an error set: not a valid handle at all.
+    SetLastError(NO_ERROR);
+    DWORD type = GetFileType(h);
+    if (type == FILE_TYPE_UNKNOWN && GetLastError() != NO_ERROR)
+        return fail_win();
+    if (type != FILE_TYPE_DISK) {
         st->st_mode = 0600;
         return 0;
     }
@@ -242,8 +255,8 @@ int os_close(int fd)
 ssize_t os_read(int fd, void *buf, size_t len)
 {
     DWORD got = 0;
-    if (len > MAXDWORD)
-        len = MAXDWORD;
+    if (len > INT_MAX) // ssize_t is 32 bits on 32-bit Windows
+        len = INT_MAX;
     if (!ReadFile(handle_of(fd), buf, (DWORD)len, &got, NULL)) {
         DWORD error = GetLastError();
         // A pipe whose writers are gone reads as end of file, as on POSIX.
@@ -257,8 +270,8 @@ ssize_t os_read(int fd, void *buf, size_t len)
 ssize_t os_write(int fd, const void *buf, size_t len)
 {
     DWORD put = 0;
-    if (len > MAXDWORD)
-        len = MAXDWORD;
+    if (len > INT_MAX)
+        len = INT_MAX;
     if (!WriteFile(handle_of(fd), buf, (DWORD)len, &put, NULL))
         return fail_win();
     return (ssize_t)put;
@@ -428,8 +441,13 @@ DIR *os_opendir(const char *path)
 struct dirent *os_readdir(DIR *dir)
 {
     for (;;) {
-        if (!dir->have && !FindNextFileW(dir->find, &dir->data))
-            return NULL; // the end, or an error: callers treat both alike
+        if (!dir->have && !FindNextFileW(dir->find, &dir->data)) {
+            // As readdir: NULL with errno unchanged at the end, set on error.
+            DWORD error = GetLastError();
+            if (error != ERROR_NO_MORE_FILES)
+                errno = win_errno(error);
+            return NULL;
+        }
         dir->have = false;
         // A name that does not fit is skipped, never cut short.
         if (WideCharToMultiByte(CP_UTF8, 0, dir->data.cFileName, -1,
