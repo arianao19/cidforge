@@ -35,6 +35,15 @@ static bool path(char out[CF_PATH_MAX], const char *fmt, const char *a,
     return true;
 }
 
+static bool is_link(const char *file)
+{
+    struct stat st;
+    int error = errno;
+    bool link = lstat(file, &st) == 0 && S_ISLNK(st.st_mode);
+    errno = error;
+    return link;
+}
+
 // The shard directory and file of a block.
 static bool block_path(const cf_store *s, const cf_cid *cid,
                        char dir[CF_PATH_MAX], char file[CF_PATH_MAX])
@@ -205,9 +214,11 @@ static int read_block(const char *file, const cf_cid *cid, uint8_t **data,
 {
     *data = NULL;
     *len = 0;
-    int fd = open(file, O_RDONLY);
+    // A link is never followed: a block lies inside the store or nowhere.
+    int fd = open(file, O_RDONLY | O_NOFOLLOW);
     if (fd < 0)
-        return errno == ENOENT ? CF_E_NOTFOUND : CF_E_IO;
+        return errno == ENOENT ? CF_E_NOTFOUND : is_link(file) ? CF_E_STORE
+                                                                : CF_E_IO;
     struct stat st;
     if (fstat(fd, &st) != 0) {
         int error = errno;
@@ -301,6 +312,29 @@ static bool is_dot(const char *name)
     return !strcmp(name, ".") || !strcmp(name, "..");
 }
 
+// A directory itself, not a link to one.
+static bool real_dir(const char *dir)
+{
+    struct stat st;
+    return lstat(dir, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+// readdir's NULL means the end or an error; only errno tells them apart.
+static struct dirent *next(DIR *d)
+{
+    errno = 0;
+    return readdir(d);
+}
+
+// The names write_file gives its temp files: digits, a dot, digits.
+static bool temp_name(const char *name)
+{
+    size_t pid = strspn(name, "0123456789");
+    size_t seq = pid && name[pid] == '.' ? strspn(name + pid + 1, "0123456789")
+                                         : 0;
+    return seq && !name[pid + 1 + seq];
+}
+
 // A canonical block name in the right shard; anything else does not belong.
 static bool block_name(const char *shard, const char *name, cf_cid *cid)
 {
@@ -317,47 +351,43 @@ static int check_shard(cf_store *s, const char *shard, cf_report_fn report,
                        void *ctx, uint64_t *blocks)
 {
     char dir[CF_PATH_MAX], file[CF_PATH_MAX], rel[CF_PATH_MAX];
-    if (!path(dir, "%s/blocks/%s", s->root, shard))
+    if (!path(dir, "%s/blocks/%s", s->root, shard) ||
+        !path(rel, "blocks/%s%s", shard, ""))
         return CF_E_IO;
-    DIR *d = opendir(dir);
-    if (!d) {
-        if (errno == ENOTDIR && path(rel, "blocks/%s%s", shard, "")) {
-            report(ctx, rel, CF_E_STORE);
-            return CF_OK;
-        }
-        return CF_E_IO;
+    if (!real_dir(dir)) { // a file, or a link out of the store
+        report(ctx, rel, CF_E_STORE);
+        return CF_OK;
     }
+    DIR *d = opendir(dir);
+    if (!d)
+        return CF_E_IO;
     struct dirent *e;
-    errno = 0;
-    while ((e = readdir(d))) {
+    int err = CF_OK;
+    while (!err && (e = next(d))) {
         if (is_dot(e->d_name))
             continue;
         cf_cid cid;
         if (!block_name(shard, e->d_name, &cid)) {
             if (path(rel, "blocks/%s/%s", shard, e->d_name))
                 report(ctx, rel, CF_E_STORE);
-            errno = 0;
             continue;
         }
         (*blocks)++;
         uint8_t *data = NULL;
         size_t len;
-        int err = path(file, "%s/%s", dir, e->d_name)
-                      ? read_block(file, &cid, &data, &len)
-                      : CF_E_IO;
+        err = path(file, "%s/%s", dir, e->d_name)
+                  ? read_block(file, &cid, &data, &len)
+                  : CF_E_IO;
         free(data);
-        if (err == CF_E_NOMEM) {
-            closedir(d);
-            return err;
+        if (err && err != CF_E_NOMEM) {
+            report(ctx, e->d_name, err); // errno still says why for CF_E_IO
+            err = CF_OK;
         }
-        if (err) // errno still says why for CF_E_IO
-            report(ctx, e->d_name, err);
-        errno = 0;
     }
-    int error = errno;
+    int error = errno; // from readdir, or kept from the failure
     closedir(d);
     errno = error;
-    return error ? CF_E_IO : CF_OK;
+    return err ? err : error ? CF_E_IO : CF_OK;
 }
 
 int cf_store_check(cf_store *s, cf_report_fn report, void *ctx,
@@ -367,13 +397,16 @@ int cf_store_check(cf_store *s, cf_report_fn report, void *ctx,
     *blocks = 0;
     if (!path(dir, "%s/%s", s->root, "blocks"))
         return CF_E_IO;
+    if (!real_dir(dir)) {
+        errno = ENOTDIR;
+        return CF_E_STORE;
+    }
     DIR *d = opendir(dir);
     if (!d)
         return CF_E_IO;
     struct dirent *e;
     int err = CF_OK;
-    errno = 0;
-    while (!err && (e = readdir(d))) {
+    while (!err && (e = next(d))) {
         const char *n = e->d_name;
         if (is_dot(n))
             continue;
@@ -382,35 +415,49 @@ int cf_store_check(cf_store *s, cf_report_fn report, void *ctx,
             err = check_shard(s, n, report, ctx, blocks);
         else if (path(rel, "blocks/%s%s", n, ""))
             report(ctx, rel, CF_E_STORE);
-        errno = 0;
     }
-    int error = errno;
+    int error = errno; // from readdir, or kept from check_shard
     closedir(d);
     errno = error;
     return err ? err : error ? CF_E_IO : CF_OK;
 }
 
+// Removes only regular files under a temp name whose lock it can take: a
+// file anyone else put in tmp/, or a link, stays.
 int cf_store_sweep(cf_store *s, unsigned *removed, unsigned *kept)
 {
     char dir[CF_PATH_MAX], file[CF_PATH_MAX];
     *removed = *kept = 0;
     if (!path(dir, "%s/%s", s->root, "tmp"))
         return CF_E_IO;
+    struct stat st;
+    if (lstat(dir, &st) != 0)
+        return errno == ENOENT ? CF_OK : CF_E_IO;
+    if (!S_ISDIR(st.st_mode)) {
+        errno = ENOTDIR;
+        return CF_E_STORE;
+    }
     DIR *d = opendir(dir);
     if (!d)
-        return errno == ENOENT ? CF_OK : CF_E_IO;
+        return CF_E_IO;
     struct dirent *e;
-    while ((e = readdir(d))) {
+    while ((e = next(d))) {
         if (is_dot(e->d_name))
             continue;
-        int fd = path(file, "%s/%s", dir, e->d_name) ? open(file, O_RDWR) : -1;
-        if (fd >= 0 && try_lock(fd) && unlink(file) == 0)
+        int fd = -1;
+        if (temp_name(e->d_name) && path(file, "%s/%s", dir, e->d_name) &&
+            lstat(file, &st) == 0 && S_ISREG(st.st_mode))
+            fd = open(file, O_RDWR | O_NOFOLLOW);
+        if (fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+            try_lock(fd) && unlink(file) == 0)
             (*removed)++;
         else
             (*kept)++;
         if (fd >= 0)
             close(fd);
     }
+    int error = errno;
     closedir(d);
-    return CF_OK;
+    errno = error;
+    return error ? CF_E_IO : CF_OK;
 }

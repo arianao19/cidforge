@@ -1,4 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE // mkdtemp is hidden under strict POSIX
+#endif
 #include "dag.h"
 #include "dagpb.h"
 #include "import.h"
@@ -9,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #ifdef _WIN32
 #include "os.h"
@@ -16,6 +20,7 @@
 #include <dirent.h>
 #include <unistd.h>
 #endif
+#include "testdir.h"
 
 // Fuzzes every decoder that takes bytes from disk or the command line, with
 // the standard library only. Inputs are valid samples damaged byte-wise,
@@ -212,26 +217,7 @@ static void fuzz_decoders(unsigned long iterations)
     }
 }
 
-static char root[256];
-
-static void rm_rf(const char *path)
-{
-    DIR *d = opendir(path);
-    if (!d) {
-        unlink(path);
-        return;
-    }
-    struct dirent *e;
-    while ((e = readdir(d))) {
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
-            continue;
-        char sub[CF_PATH_MAX];
-        snprintf(sub, sizeof sub, "%s/%s", path, e->d_name);
-        rm_rf(sub);
-    }
-    closedir(d);
-    rmdir(path);
-}
+static char base[CF_PATH_MAX], root[CF_PATH_MAX];
 
 typedef struct {
     cf_store *store;
@@ -260,8 +246,8 @@ static int count_out(void *ctx, const uint8_t *p, size_t len)
 
 static void fuzz_walk(unsigned long iterations)
 {
-    snprintf(root, sizeof root, "/tmp/cidforge-test-fuzz.%ld", (long)getpid());
-    rm_rf(root);
+    testdir_make(base, sizeof base, "cidforge-test-fuzz");
+    snprintf(root, sizeof root, "%s/store", base);
     static cf_store s;
     assert(!cf_store_open(&s, root, true));
     static Dag d;
@@ -305,7 +291,7 @@ static void fuzz_walk(unsigned long iterations)
             accepted++;
         }
     }
-    rm_rf(root);
+    rm_rf(base);
     printf("test_fuzz: walk: %lu damaged nodes, %u read as valid files\n",
            iterations, accepted);
 }

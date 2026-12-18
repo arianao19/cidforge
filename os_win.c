@@ -147,14 +147,17 @@ static int stat_handle(HANDLE h, struct os_stat *st)
         return fail_win();
     st->st_size = (int64_t)((uint64_t)info.nFileSizeHigh << 32 |
                             info.nFileSizeLow);
-    st->st_mode = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? S_IFDIR
-                                                                    : S_IFREG;
+    st->st_mode = (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+                      ? S_IFLNK
+                  : (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                      ? S_IFDIR
+                      : S_IFREG;
     st->st_mode |= (info.dwFileAttributes & FILE_ATTRIBUTE_READONLY) ? 0444
                                                                     : 0644;
     return 0;
 }
 
-int os_stat(const char *path, struct os_stat *st)
+static int stat_path(const char *path, struct os_stat *st, DWORD flags)
 {
     wchar_t w[WPATH];
     if (!wpath(path, w))
@@ -162,13 +165,24 @@ int os_stat(const char *path, struct os_stat *st)
     HANDLE h = CreateFileW(w, FILE_READ_ATTRIBUTES,
                            FILE_SHARE_READ | FILE_SHARE_WRITE |
                                FILE_SHARE_DELETE,
-                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS,
-                           NULL);
+                           NULL, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS | flags, NULL);
     if (h == INVALID_HANDLE_VALUE)
         return fail_win();
     int result = stat_handle(h, st);
     CloseHandle(h);
     return result;
+}
+
+int os_stat(const char *path, struct os_stat *st)
+{
+    return stat_path(path, st, 0);
+}
+
+// The reparse point itself, which reads as S_IFLNK.
+int os_lstat(const char *path, struct os_stat *st)
+{
+    return stat_path(path, st, FILE_FLAG_OPEN_REPARSE_POINT);
 }
 
 int os_fstat(int fd, struct os_stat *st)
@@ -204,10 +218,19 @@ int os_open(const char *path, int flags, ...)
                                FILE_SHARE_DELETE,
                            NULL, disposition,
                            FILE_ATTRIBUTE_NORMAL |
-                               (rw == O_RDONLY ? FILE_FLAG_BACKUP_SEMANTICS : 0),
+                               (rw == O_RDONLY ? FILE_FLAG_BACKUP_SEMANTICS : 0) |
+                               (flags & O_NOFOLLOW ? FILE_FLAG_OPEN_REPARSE_POINT
+                                                   : 0),
                            NULL);
     if (h == INVALID_HANDLE_VALUE)
         return fail_win();
+    BY_HANDLE_FILE_INFORMATION info;
+    if ((flags & O_NOFOLLOW) &&
+        (!GetFileInformationByHandle(h, &info) ||
+         (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))) {
+        CloseHandle(h);
+        return fail_errno(ELOOP);
+    }
     return fd_of(h);
 }
 

@@ -1,4 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE // mkdtemp is hidden under strict POSIX
+#endif
 #include "dag.h"
 #include "dagpb.h"
 #include "store.h"
@@ -19,8 +22,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
+#include "testdir.h"
 
-static char root[256];
+static char base[CF_PATH_MAX], root[CF_PATH_MAX];
 
 static const char *at(const char *rel)
 {
@@ -29,25 +33,6 @@ static const char *at(const char *rel)
     which ^= 1;
     snprintf(p[which], sizeof p[which], "%s/%s", root, rel);
     return p[which];
-}
-
-static void rm_rf(const char *path)
-{
-    DIR *d = opendir(path);
-    if (!d) {
-        unlink(path);
-        return;
-    }
-    struct dirent *e;
-    while ((e = readdir(d))) {
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
-            continue;
-        char sub[CF_PATH_MAX];
-        snprintf(sub, sizeof sub, "%s/%s", path, e->d_name);
-        rm_rf(sub);
-    }
-    closedir(d);
-    rmdir(path);
 }
 
 static void write_file(const char *path, const void *data, size_t len)
@@ -228,7 +213,7 @@ static void test_temp_files(void)
     pid_t pid = fork();
     assert(pid >= 0);
     if (pid == 0) {
-        int fd = open(at("tmp/live"), O_WRONLY | O_CREAT | O_EXCL, 0644);
+        int fd = open(at("tmp/424242.0"), O_WRONLY | O_CREAT | O_EXCL, 0644);
         struct flock lock;
         memset(&lock, 0, sizeof lock);
         lock.l_type = F_WRLCK;
@@ -270,6 +255,81 @@ static void test_temp_files(void)
 }
 
 #ifndef _WIN32
+// verify removes only temp files it made, and follows no symbolic link out
+// of the store: whatever lies outside stays as it was.
+static void test_foreign_files(void)
+{
+    cf_store s;
+    assert(!cf_store_open(&s, root, false));
+    char outside[CF_PATH_MAX], out_file[CF_PATH_MAX], link[CF_PATH_MAX];
+    snprintf(outside, sizeof outside, "%s/outside", base);
+    snprintf(out_file, sizeof out_file, "%s/77.0", outside);
+    assert(mkdir(outside, 0700) == 0);
+    write_file(out_file, "keep", 4);
+
+    write_file(at("tmp/notes"), "mine", 4); // lockable, but not a temp name
+    write_file(at("tmp/123.4"), "left", 4);
+    assert(symlink(out_file, at("tmp/55.1")) == 0);
+    unsigned removed, kept;
+    assert(!cf_store_sweep(&s, &removed, &kept));
+    assert(removed == 1 && kept == 2);
+    uint8_t buf[16];
+    assert(read_file(at("tmp/notes"), buf, sizeof buf) == 4);
+    assert(read_file(out_file, buf, sizeof buf) == 4);
+    unlink(at("tmp/notes"));
+    unlink(at("tmp/55.1"));
+
+    // tmp itself a link to a directory outside: not swept at all.
+    snprintf(link, sizeof link, "%s", at("tmp"));
+    assert(rename(link, at("tmp.real")) == 0);
+    assert(symlink(outside, link) == 0);
+    assert(cf_store_sweep(&s, &removed, &kept) == CF_E_STORE);
+    assert(read_file(out_file, buf, sizeof buf) == 4);
+    unlink(link);
+    assert(rename(at("tmp.real"), link) == 0);
+
+    // A block file that is a link to a copy of the block outside.
+    cf_cid a;
+    cf_cid_of(&a, CF_RAW, "hello", 5);
+    char file[CF_PATH_MAX], copy[CF_PATH_MAX];
+    block_file(&a, file);
+    snprintf(copy, sizeof copy, "%s/hello", outside);
+    write_file(copy, "hello", 5);
+    unlink(file);
+    assert(symlink(copy, file) == 0);
+    uint8_t *got;
+    size_t len;
+    assert(cf_store_get(&s, &a, &got, &len) == CF_E_STORE && !got);
+    check(1, 4);
+    assert(last_err == CF_E_STORE);
+    unlink(file);
+    assert(!cf_store_put(&s, &a, (const uint8_t *)"hello", 5));
+
+    // A shard that is a link to a directory outside holding a block.
+    char shard[CF_PATH_MAX];
+    snprintf(shard, sizeof shard, "%s/blocks/zz", root);
+    rmdir(shard);
+    char name[CF_CID_STR_MAX], planted[CF_PATH_MAX];
+    cf_cid_format(&a, name);
+    snprintf(planted, sizeof planted, "%s/%s", outside, name);
+    write_file(planted, "hello", 5);
+    assert(symlink(outside, shard) == 0);
+    check(1, 4);
+    assert(!strcmp(last_problem, "blocks/zz") && last_err == CF_E_STORE);
+    unlink(shard);
+    assert(mkdir(shard, 0755) == 0);
+
+    // blocks itself a link: refused.
+    assert(rename(at("blocks"), at("blocks.real")) == 0);
+    assert(symlink(at("blocks.real"), at("blocks")) == 0);
+    uint64_t blocks;
+    assert(cf_store_check(&s, report, NULL, &blocks) == CF_E_STORE);
+    unlink(at("blocks"));
+    assert(rename(at("blocks.real"), at("blocks")) == 0);
+    check(0, 4);
+    rm_rf(outside);
+}
+
 static void test_read_only(void)
 {
     if (geteuid() == 0) {
@@ -433,17 +493,17 @@ static void test_walk(void)
 
 int main(void)
 {
-    snprintf(root, sizeof root, "/tmp/cidforge-test-store.%ld",
-             (long)getpid());
-    rm_rf(root);
+    testdir_make(base, sizeof base, "cidforge-test-store");
+    snprintf(root, sizeof root, "%s/store", base);
     test_open();
     test_blocks();
     test_temp_files();
 #ifndef _WIN32
+    test_foreign_files();
     test_read_only();
 #endif
     test_walk();
-    rm_rf(root);
+    rm_rf(base);
     puts("test_store: ok");
     return 0;
 }

@@ -37,6 +37,16 @@
 #ifndef S_ISDIR
 #define S_ISDIR(m) (((m) & S_IFMT) == S_IFDIR)
 #endif
+#ifndef S_IFLNK
+#define S_IFLNK 0120000 // any reparse point: symlink, junction, mount point
+#endif
+#ifndef S_ISLNK
+#define S_ISLNK(m) (((m) & S_IFMT) == S_IFLNK)
+#endif
+// open: fail with ELOOP on a reparse point instead of following it.
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0x200000
+#endif
 
 struct os_stat {
     unsigned st_mode;
@@ -45,11 +55,14 @@ struct os_stat {
 #ifndef OS_IMPL
 #undef stat
 #undef fstat
+#undef lstat
 #define stat os_stat
 #define fstat(...) os_fstat(__VA_ARGS__)
+#define lstat(...) os_lstat(__VA_ARGS__)
 #endif
 int os_stat(const char *path, struct os_stat *st);
 int os_fstat(int fd, struct os_stat *st);
+int os_lstat(const char *path, struct os_stat *st);
 
 #ifndef STDIN_FILENO
 #define STDIN_FILENO 0

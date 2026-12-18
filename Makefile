@@ -27,10 +27,10 @@ test_dagpb: test_dagpb.c $(SRC) $(HDR)
 test_import: test_import.c testgen.h $(SRC) $(HDR)
 	$(CC) $(CFLAGS) -o $@ test_import.c $(SRC) $(LDLIBS)
 
-test_store: test_store.c $(SRC) $(HDR)
+test_store: test_store.c testdir.h $(SRC) $(HDR)
 	$(CC) $(CFLAGS) -o $@ test_store.c $(SRC) $(LDLIBS)
 
-test_fuzz: test_fuzz.c $(SRC) $(HDR)
+test_fuzz: test_fuzz.c testdir.h $(SRC) $(HDR)
 	$(CC) $(CFLAGS) -o $@ test_fuzz.c $(SRC) $(LDLIBS)
 
 .PHONY: test clean
