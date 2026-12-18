@@ -1,0 +1,11 @@
+# Build outputs (make clean removes them too).
+*.o
+*.exe
+*.dSYM/
+/cidforge
+/gen
+/test_cid
+/test_dagpb
+/test_import
+/test_store
+/test_fuzz
