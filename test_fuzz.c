@@ -18,10 +18,10 @@
 #endif
 
 // Fuzzes every decoder that takes bytes from disk or the command line, with
-// the standard library only. Inputs are valid samples mutated byte-wise,
+// the standard library only. Inputs are valid samples damaged byte-wise,
 // plus random bytes. Each input sits in a buffer of its exact size, so an
 // over-read shows under -fsanitize=address. Whatever a decoder accepts must
-// encode back to the same bytes. Then a small DAG is walked with mutated
+// encode back to the same bytes. Then a small DAG is walked with damaged
 // nodes stored under their true hashes: hostile content, valid CIDs.
 // Usage: test_fuzz [iterations] [seed]
 
@@ -42,8 +42,8 @@ static size_t below(size_t n)
 
 enum { CAP = 512 };
 
-// One mutation of p[0..len) in place; returns the new length (<= CAP).
-static size_t mutate(uint8_t *p, size_t len)
+// One random edit of p[0..len) in place; returns the new length (<= CAP).
+static size_t damage(uint8_t *p, size_t len)
 {
     switch (below(7)) {
     case 0: // flip a bit
@@ -196,7 +196,7 @@ static void fuzz_decoders(unsigned long iterations)
         } else {
             len = hex(samples[below(sizeof samples / sizeof samples[0])], buf);
             for (size_t m = 1 + below(4); m > 0; m--)
-                len = mutate(buf, len);
+                len = damage(buf, len);
         }
         check_bytes(buf, len);
 
@@ -204,7 +204,7 @@ static void fuzz_decoders(unsigned long iterations)
         len = strlen(t);
         memcpy(buf, t, len);
         for (size_t m = 1 + below(3); m > 0; m--)
-            len = mutate(buf, len);
+            len = damage(buf, len);
         for (size_t j = 0; j < len; j++) // keep it a C string
             if (!buf[j])
                 buf[j] = 'a';
@@ -292,7 +292,7 @@ static void fuzz_walk(unsigned long iterations)
         size_t k = below(d.count), len = d.lens[k];
         memcpy(block, d.nodes[k], len);
         for (size_t m = 1 + below(3); m > 0; m--)
-            len = mutate(block, len);
+            len = damage(block, len);
         cf_cid cid;
         cf_cid_of(&cid, CF_DAG_PB, block, len);
         assert(!cf_store_put(&s, &cid, block, len));
@@ -306,7 +306,7 @@ static void fuzz_walk(unsigned long iterations)
         }
     }
     rm_rf(root);
-    printf("test_fuzz: walk: %lu mutated nodes, %u read as valid files\n",
+    printf("test_fuzz: walk: %lu damaged nodes, %u read as valid files\n",
            iterations, accepted);
 }
 
