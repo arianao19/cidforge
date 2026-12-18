@@ -107,8 +107,24 @@ static void test_open(void)
     write_file(at("VERSION"), "cidforge store 2\n", 17);
     assert(cf_store_open(&s, root, false) == CF_E_STORE);
     assert(cf_store_open(&s, root, true) == CF_E_STORE);
+    write_file(at("VERSION"), "cidforge store 1\nX", 18);
+    assert(cf_store_open(&s, root, false) == CF_E_STORE);
+    write_file(at("VERSION"), "cidforge store 1", 16);
+    assert(cf_store_open(&s, root, false) == CF_E_STORE);
     write_file(at("VERSION"), "cidforge store 1\n", 17);
     assert(cf_store_open(&s, "/nonexistent-cidforge/x", true) == CF_E_IO);
+    // All 1024 shards exist from the start; a lost tmp/ comes back.
+    DIR *d = opendir(at("blocks"));
+    struct dirent *e;
+    int shards = 0;
+    while ((e = readdir(d)))
+        shards += strcmp(e->d_name, ".") && strcmp(e->d_name, "..");
+    closedir(d);
+    assert(shards == 1024);
+    assert(rmdir(at("tmp")) == 0);
+    assert(!cf_store_open(&s, root, true));
+    struct stat st;
+    assert(stat(at("tmp"), &st) == 0 && S_ISDIR(st.st_mode));
 }
 
 static void test_blocks(void)
@@ -368,6 +384,15 @@ static void test_read_only(void)
     assert(!cf_store_sweep(&s, &removed, &kept));
     assert(removed == 0 && kept == 1);
     check(0, 4);
+    // A shard check cannot read stops the check, and errno says why.
+    char shard[CF_PATH_MAX];
+    snprintf(shard, sizeof shard, "%s/blocks/aa", root);
+    assert(chmod(shard, 0) == 0);
+    uint64_t blocks;
+    errno = 0;
+    assert(cf_store_check(&s, report, NULL, &blocks) == CF_E_IO);
+    assert(errno == EACCES);
+    assert(chmod(shard, 0555) == 0);
 
     for (int i = 0; i < 3; i++) {
         snprintf(dir, sizeof dir, "%s%s", root, dirs[i]);

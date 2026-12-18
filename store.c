@@ -76,9 +76,12 @@ static bool durable(int fd)
 {
 #ifdef F_FULLFSYNC
     // Darwin's fsync stops at the drive's volatile cache; F_FULLFSYNC flushes
-    // it. Some filesystems refuse it: fall back to fsync.
+    // it. Fall back to fsync only where it is not supported: after EIO the
+    // data may be lost, and a later fsync can still return 0.
     if (fcntl(fd, F_FULLFSYNC) == 0)
         return true;
+    if (errno != ENOTSUP && errno != EINVAL && errno != ENOTTY)
+        return false;
 #endif
     return fsync(fd) == 0;
 }
@@ -94,8 +97,9 @@ static bool sync_dir(const char *dir)
     int fd = open(dir, O_RDONLY);
     if (fd < 0)
         return false;
-    // Some systems cannot fsync a directory (EINVAL); their metadata is then
-    // as durable as it gets.
+    // Some systems cannot fsync a directory: EINVAL, or EBADF for a
+    // read-only descriptor (PostgreSQL's fsync_fname allows both). fd was
+    // just opened, so EBADF cannot mean a stale descriptor here.
     bool ok = durable(fd) || errno == EINVAL || errno == EBADF;
     close(fd);
     return ok;
@@ -150,16 +154,22 @@ static int write_file(cf_store *s, const char *dir, const char *file,
     }
     if (fd < 0)
         return CF_E_IO;
-    bool ok = write_all(fd, data, len) && durable(fd) && rename(tmp, file) == 0;
+    bool renamed = write_all(fd, data, len) && durable(fd) &&
+                   rename(tmp, file) == 0;
     int error = errno;
-    close(fd);
-    if (!ok) {
+    bool closed = close(fd) == 0;
+    if (!renamed) {
         unlink(tmp);
         errno = error;
         // A sweeper removed the file between our open and lock.
         return error == ENOENT ? RETRY : CF_E_IO;
     }
-    return sync_dir(dir) ? CF_OK : CF_E_IO;
+    error = errno;
+    // The name is in place: sync it even if close failed, then say so.
+    bool synced = sync_dir(dir);
+    if (!closed)
+        errno = error;
+    return closed && synced ? CF_OK : CF_E_IO;
 }
 
 static int put_file(cf_store *s, const char *dir, const char *file,
@@ -175,34 +185,71 @@ static int put_file(cf_store *s, const char *dir, const char *file,
     return err;
 }
 
+static const char b32[] = "abcdefghijklmnopqrstuvwxyz234567";
+
+// Makes what is missing of ROOT, blocks/, the 1024 shards and tmp/, and
+// syncs each directory that gained an entry. Shards are made up front: a
+// writer that found a shard another writer had just made could not know
+// whether its entry in blocks/ was on disk yet.
+static int make_layout(cf_store *s)
+{
+    char dir[CF_PATH_MAX], sub[CF_PATH_MAX], shard[3] = {0};
+    bool made, root_changed = false, blocks_changed = false;
+    if (!make_dir(s->root, &made) || !path(dir, "%s/%s", s->root, "..") ||
+        (made && !sync_dir(dir)) || !path(dir, "%s/%s", s->root, "blocks") ||
+        !make_dir(dir, &made))
+        return CF_E_IO;
+    root_changed = made;
+    for (int i = 0; i < 32 * 32; i++) {
+        shard[0] = b32[i / 32];
+        shard[1] = b32[i % 32];
+        if (!path(sub, "%s/%s", dir, shard) || !make_dir(sub, &made))
+            return CF_E_IO;
+        blocks_changed |= made;
+    }
+    if ((blocks_changed && !sync_dir(dir)) ||
+        !path(dir, "%s/%s", s->root, "tmp") || !make_dir(dir, &made))
+        return CF_E_IO;
+    root_changed |= made;
+    return !root_changed || sync_dir(s->root) ? CF_OK : CF_E_IO;
+}
+
 int cf_store_open(cf_store *s, const char *root, bool create)
 {
     memset(s, 0, sizeof *s);
-    char file[CF_PATH_MAX], dir[CF_PATH_MAX];
+    char file[CF_PATH_MAX];
+    int err;
     if (!path(s->root, "%s%s", root, "") ||
         !path(file, "%s/%s", root, "VERSION"))
         return CF_E_IO;
-    bool made;
-    if (create) {
-        if (!make_dir(root, &made) || !path(dir, "%s/%s", root, "..") ||
-            (made && !sync_dir(dir)) || !path(dir, "%s/%s", root, "blocks") ||
-            !make_dir(dir, &made) || !path(dir, "%s/%s", root, "tmp") ||
-            !make_dir(dir, &made))
-            return CF_E_IO;
-    }
+    if (create && (err = make_layout(s)))
+        return err;
     char text[sizeof version_text];
-    int fd = open(file, O_RDONLY);
+    int fd = open(file, O_RDONLY | O_NOFOLLOW);
     if (fd < 0 && errno == ENOENT && create)
         return put_file(s, root, file, (const uint8_t *)version_text,
                         sizeof version_text - 1);
     if (fd < 0)
         return errno == ENOENT ? CF_E_STORE : CF_E_IO;
-    ssize_t n = read(fd, text, sizeof text);
+    // One byte more than the text: a longer file is caught too.
+    size_t n = 0;
+    while (n < sizeof text) {
+        ssize_t got = read(fd, text + n, sizeof text - n);
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got <= 0) {
+            if (got < 0) {
+                int error = errno;
+                close(fd);
+                errno = error;
+                return CF_E_IO;
+            }
+            break;
+        }
+        n += (size_t)got;
+    }
     close(fd);
-    if (n < 0)
-        return CF_E_IO;
-    if ((size_t)n != sizeof version_text - 1 ||
-        memcmp(text, version_text, (size_t)n)) {
+    if (n != sizeof version_text - 1 || memcmp(text, version_text, n)) {
         errno = EINVAL;
         return CF_E_STORE;
     }
@@ -294,8 +341,12 @@ int cf_store_put(cf_store *s, const cf_cid *cid, const uint8_t *data,
     size_t old_len;
     int err = read_block(file, cid, &old, &old_len);
     free(old);
+    // Present and intact: another writer may not have synced its rename
+    // yet, and this caller is told the block is safe.
+    if (err == CF_OK)
+        return sync_dir(dir) ? CF_OK : CF_E_IO;
     if (err != CF_E_NOTFOUND && err != CF_E_CORRUPT)
-        return err; // present and intact, or unreadable
+        return err; // unreadable
     bool made;
     if (!make_dir(dir, &made))
         return CF_E_IO;
@@ -410,8 +461,8 @@ int cf_store_check(cf_store *s, cf_report_fn report, void *ctx,
         const char *n = e->d_name;
         if (is_dot(n))
             continue;
-        if (strlen(n) == 2 && strchr("abcdefghijklmnopqrstuvwxyz234567", n[0]) &&
-            strchr("abcdefghijklmnopqrstuvwxyz234567", n[1]))
+        if (strlen(n) == 2 && strchr(b32, n[0]) &&
+            strchr(b32, n[1]))
             err = check_shard(s, n, report, ctx, blocks);
         else if (path(rel, "blocks/%s%s", n, ""))
             report(ctx, rel, CF_E_STORE);
