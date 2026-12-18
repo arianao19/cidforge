@@ -147,6 +147,36 @@ static ssize_t read_full(int fd, uint8_t *p, size_t len)
     return (ssize_t)got;
 }
 
+// Bad data outranks missing blocks, which outrank other errors.
+static int worse(int a, int b)
+{
+    static const int rank[] = {0, 1, 0, 3, 2};
+    return rank[b] > rank[a] ? b : a;
+}
+
+static void report(void *ctx, const char *name, int err)
+{
+    int *worst = ctx;
+    printf("%s: %s\n", name, reason(err));
+    *worst = worse(*worst, err == CF_E_STORE ? EXIT_BAD : exit_code(err));
+}
+
+// stdout is buffered: a failed write may show only in ferror or fflush.
+static int flush_stdout(int code)
+{
+    if (fflush(stdout) != 0 || ferror(stdout))
+        return worse(code, fail("stdout", CF_E_IO));
+    return code;
+}
+
+static int print_cid(const cf_cid *cid)
+{
+    char text[CF_CID_STR_MAX];
+    cf_cid_format(cid, text);
+    printf("%s\n", text);
+    return flush_stdout(EXIT_OK);
+}
+
 static int put_block(void *ctx, const cf_cid *cid, const uint8_t *block,
                      size_t len)
 {
@@ -198,10 +228,7 @@ static int cmd_add(int argc, char **argv)
     cf_import_free(&im);
     if (err) // from the store: reading the input fails above
         return fail(s->root, err);
-    char text[CF_CID_STR_MAX];
-    cf_cid_format(&root, text);
-    printf("%s\n", text);
-    return fflush(stdout) == 0 ? EXIT_OK : fail("stdout", CF_E_IO);
+    return print_cid(&root);
 }
 
 static int cmd_cat(int argc, char **argv)
@@ -231,17 +258,6 @@ static int cmd_cat(int argc, char **argv)
     return EXIT_OK;
 }
 
-static void report(void *ctx, const char *name, int err)
-{
-    // Bad data outranks missing blocks, which outrank other errors.
-    static const int rank[] = {0, 1, 0, 3, 2};
-    int *worst = ctx;
-    printf("%s: %s\n", name, reason(err));
-    int code = err == CF_E_STORE ? EXIT_BAD : exit_code(err);
-    if (rank[code] > rank[*worst])
-        *worst = code;
-}
-
 static int cmd_verify(int argc, char **argv)
 {
     cf_store *s = &store;
@@ -262,9 +278,12 @@ static int cmd_verify(int argc, char **argv)
         w.report_ctx = &worst;
         uint64_t size;
         int err = cf_walk_file(&w, &cid, &size);
-        fflush(stdout);
-        if (err == CF_E_IO || err == CF_E_NOMEM)
-            return fail(argv[0], err);
+        worst = flush_stdout(worst);
+        if (err == CF_E_IO || err == CF_E_NOMEM) {
+            char name[CF_CID_STR_MAX];
+            cf_cid_format(&w.bad, name);
+            return worse(worst, fail(name, err));
+        }
         fprintf(stderr, "cidforge: verify: %llu blocks read, %llu bad\n",
                 (unsigned long long)w.blocks, (unsigned long long)w.problems);
         return worst;
@@ -280,9 +299,9 @@ static int cmd_verify(int argc, char **argv)
                 removed, kept);
     uint64_t blocks;
     err = cf_store_check(s, report, &worst, &blocks);
-    fflush(stdout);
+    worst = flush_stdout(worst);
     if (err)
-        return fail("blocks", err);
+        return worse(worst, fail("blocks", err));
     fprintf(stderr, "cidforge: verify: %llu blocks, %s\n",
             (unsigned long long)blocks, worst ? "problems above" : "all intact");
     return worst;
@@ -352,10 +371,7 @@ static int cmd_block(int argc, char **argv)
     cf_cid_of(&cid, codec, block, (size_t)n);
     if ((err = cf_store_put(s, &cid, block, (size_t)n)))
         return fail(s->root, err);
-    char text[CF_CID_STR_MAX];
-    cf_cid_format(&cid, text);
-    printf("%s\n", text);
-    return fflush(stdout) == 0 ? EXIT_OK : fail("stdout", CF_E_IO);
+    return print_cid(&cid);
 }
 
 int main(int argc, char **argv)

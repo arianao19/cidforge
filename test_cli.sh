@@ -183,4 +183,31 @@ else
     chmod -R u+w "$store"
 fi
 
+# A later read error must not hide bad data found before it: three 1-byte
+# leaves, the first damaged, the second unreadable.
+if ! $windows && [ "$(id -u)" != 0 ]; then
+    printf 'abc' >"$work/abc"
+    abc=$(cf add --chunk-size 1 "$work/abc")
+    a=$(printf a | cf block put -)
+    b=$(printf b | cf block put -)
+    printf 'X' >"$(block_file "$a")"
+    chmod 0 "$(block_file "$b")"
+    rc 3 cf verify "$abc"
+    grep -q "^$a: block does not match its CID" "$work/out"
+    chmod 0644 "$(block_file "$b")"
+    printf a | cf block put - >/dev/null
+fi
+
+# Output that cannot be written is an error (Linux has /dev/full).
+if [ -w /dev/full ]; then
+    rc 1 sh -c "./cidforge --store '$store' add '$work/one' >/dev/full"
+    rc 1 sh -c "./cidforge --store '$store' block put '$work/one' >/dev/full"
+    rc 1 sh -c "./cidforge --store '$store' cat '$two' >/dev/full"
+    printf 'x' >"$store/blocks/stray"
+    rc 3 sh -c "./cidforge --store '$store' verify >/dev/full"
+    rm "$store/blocks/stray"
+else
+    echo "test_cli.sh: no /dev/full: output error checks skipped"
+fi
+
 echo "test_cli.sh: ok"
