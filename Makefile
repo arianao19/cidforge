@@ -12,6 +12,9 @@ SRC = cid.c sha256.c dagpb.c import.c store.c dag.c os_win.c
 HDR = cid.h sha256.h dagpb.h import.h store.h dag.h os.h
 TESTS = test_cid test_dagpb test_import test_store test_fuzz
 
+cidforge: cidforge.c $(SRC) $(HDR)
+	$(CC) $(CFLAGS) -o $@ cidforge.c $(SRC) $(LDLIBS)
+
 gen: gen.c testgen.h
 	$(CC) $(CFLAGS) -o $@ gen.c $(LDLIBS)
 
@@ -31,14 +34,15 @@ test_fuzz: test_fuzz.c $(SRC) $(HDR)
 	$(CC) $(CFLAGS) -o $@ test_fuzz.c $(SRC) $(LDLIBS)
 
 .PHONY: test clean
-test: gen $(TESTS)
+test: cidforge gen $(TESTS)
 	./test_cid
 	./test_dagpb
 	./test_import
 	./test_store
 	./test_fuzz
+	sh ./test_cli.sh
 
 clean:
-	rm -f gen $(TESTS)
+	rm -f cidforge gen $(TESTS)
 	rm -f *.exe
 	rm -rf *.dSYM
