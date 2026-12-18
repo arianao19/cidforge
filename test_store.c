@@ -24,7 +24,7 @@
 #endif
 #include "testdir.h"
 
-static char base[CF_PATH_MAX], root[CF_PATH_MAX];
+static char base[1024], root[1088];
 
 static const char *at(const char *rel)
 {
@@ -290,7 +290,7 @@ static void test_foreign_files(void)
 {
     cf_store s;
     assert(!cf_store_open(&s, root, false));
-    char outside[CF_PATH_MAX], out_file[CF_PATH_MAX], link[CF_PATH_MAX];
+    char outside[2048], out_file[CF_PATH_MAX], link[CF_PATH_MAX];
     snprintf(outside, sizeof outside, "%s/outside", base);
     snprintf(out_file, sizeof out_file, "%s/77.0", outside);
     assert(mkdir(outside, 0700) == 0);

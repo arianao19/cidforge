@@ -217,7 +217,7 @@ static void fuzz_decoders(unsigned long iterations)
     }
 }
 
-static char base[CF_PATH_MAX], root[CF_PATH_MAX];
+static char base[1024], root[1088];
 
 typedef struct {
     cf_store *store;
