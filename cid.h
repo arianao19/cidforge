@@ -45,10 +45,14 @@ enum {
     CF_CHUNK_MAX = 1024 * 1024, // largest chunk Kubo's chunker accepts
     CF_CHUNK_DEFAULT = 262144,
     CF_LINKS_DEFAULT = 174,
-    CF_LINKS_MAX = 1024,
-    // Bounds memory when reading a DAG: one block per level.
-    CF_DEPTH_MAX = 32
+    CF_LINKS_MAX = 1024
 };
+
+// Levels below the root, on read and on import. Bounds memory when
+// reading a DAG: one block per level. A macro so a test can lower it.
+#ifndef CF_DEPTH_MAX
+#define CF_DEPTH_MAX 32
+#endif
 
 typedef struct {
     unsigned version; // 0 or 1

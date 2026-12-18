@@ -10,7 +10,7 @@ CFLAGS = -O2 $(STD) -Wall -Wextra -Wpedantic $(WERROR) -D_FILE_OFFSET_BITS=64 $(
 
 SRC = cid.c sha256.c dagpb.c import.c store.c dag.c os_win.c
 HDR = cid.h sha256.h dagpb.h import.h store.h dag.h os.h
-TESTS = test_cid test_dagpb test_import test_store test_fuzz
+TESTS = test_cid test_dagpb test_import test_depth test_store test_fuzz
 
 cidforge: cidforge.c $(SRC) $(HDR)
 	$(CC) $(CFLAGS) -o $@ cidforge.c $(SRC) $(LDLIBS)
@@ -27,6 +27,10 @@ test_dagpb: test_dagpb.c $(SRC) $(HDR)
 test_import: test_import.c testgen.h $(SRC) $(HDR)
 	$(CC) $(CFLAGS) -o $@ test_import.c $(SRC) $(LDLIBS)
 
+# A small depth limit, so the import's check of it runs in a few bytes.
+test_depth: test_depth.c $(SRC) $(HDR)
+	$(CC) $(CFLAGS) -DCF_DEPTH_MAX=3 -o $@ test_depth.c $(SRC) $(LDLIBS)
+
 test_store: test_store.c testdir.h $(SRC) $(HDR)
 	$(CC) $(CFLAGS) -o $@ test_store.c $(SRC) $(LDLIBS)
 
@@ -38,6 +42,7 @@ test: cidforge gen $(TESTS)
 	./test_cid
 	./test_dagpb
 	./test_import
+	./test_depth
 	./test_store
 	./test_fuzz
 	sh ./test_cli.sh

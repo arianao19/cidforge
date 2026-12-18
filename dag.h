@@ -21,6 +21,7 @@ typedef struct {
     // Filled in by the walk.
     cf_cid bad;      // the block of the first error
     int first_err;
+    int out_err;     // what out returned when it failed
     uint64_t blocks; // blocks read and checked
     uint64_t problems;
 } cf_walk;

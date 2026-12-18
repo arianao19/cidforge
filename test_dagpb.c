@@ -151,6 +151,27 @@ static void test_strict(void)
     expect_pb("12260a2401551320" H, CF_E_HASH);
     expect_pb("12250a2301551220" H, CF_E_PB);               // short CID
     expect_pb("12260a2402551220" H, CF_E_VERSION);
+    // Links sorted by Name bytes; no Name sorts as the empty one.
+#define L(n) "12290a2401551220" H "1201" n
+    expect_pb(L("61") L("7a"), CF_OK);
+    expect_pb(L("7a") L("61"), CF_E_PB);
+    expect_pb(L("61") L("61"), CF_OK);
+    expect_pb("12280a2401551220" H "1200" L("61"), CF_OK);
+    expect_pb(L("61") "12260a2401551220" H, CF_E_PB);
+    expect_pb("122a0a2401551220" H "12026161" L("61"), CF_E_PB); // "aa", "a"
+#undef L
+    cf_pblink two[2];
+    memset(two, 0, sizeof two);
+    uint8_t out[256];
+    two[0].name = (const uint8_t *)"z";
+    two[1].name = (const uint8_t *)"a";
+    two[0].name_len = two[1].name_len = 1;
+    two[0].has_name = two[1].has_name = true;
+    assert(!cf_cid_parse(&two[0].cid, "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"));
+    two[1].cid = two[0].cid;
+    assert(!cf_pb_encode(out, sizeof out, two, 2, NULL, 0, false));
+    two[0].name = (const uint8_t *)"a";
+    assert(cf_pb_encode(out, sizeof out, two, 2, NULL, 0, false));
 
     expect_ufs("0802", CF_OK);
     expect_ufs("", CF_E_UNIXFS);              // no Type
@@ -166,6 +187,18 @@ static void test_strict(void)
     expect_ufs("08024800", CF_E_UNIXFS);      // field 9
     expect_ufs("080218", CF_E_UNIXFS);        // truncated
     expect_ufs("08024201", CF_E_UNIXFS);      // mtime past the end
+    expect_ufs("080238ffffffff0f", CF_OK);    // mode 2^32 - 1
+    expect_ufs("0802388080808010", CF_E_UNIXFS); // mode 2^32
+    expect_ufs("08024201ff", CF_E_UNIXFS);    // mtime not a UnixTime
+    expect_ufs("080242020801", CF_OK);        // mtime: Seconds
+    expect_ufs("080242070801" "1501000000", CF_OK); // and nanoseconds
+    expect_ufs("080242070801" "15ffc99a3b", CF_OK); // 1e9 - 1
+    expect_ufs("080242070801" "1500ca9a3b", CF_E_UNIXFS); // 1e9
+    expect_ufs("080242070801" "1500000000", CF_E_UNIXFS); // 0
+    expect_ufs("0802420515" "01000000", CF_E_UNIXFS); // no Seconds
+    expect_ufs("0802420408010801", CF_E_UNIXFS); // Seconds twice
+    expect_ufs("08024205" "0d01000000", CF_E_UNIXFS); // Seconds as fixed32
+    expect_ufs("080242060801" "15010000", CF_E_UNIXFS); // short fixed32
 }
 
 int main(void)

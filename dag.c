@@ -3,7 +3,10 @@
 
 #include <stdlib.h>
 
-enum { SUBTREE = -1 }; // a block below failed and was reported already
+enum {
+    SUBTREE = -1, // a block below failed and was reported already
+    OUTPUT = -2   // w->out failed; its error is in w->out_err
+};
 
 static int fail(cf_walk *w, const cf_cid *cid, int err)
 {
@@ -22,12 +25,17 @@ static int fail(cf_walk *w, const cf_cid *cid, int err)
 
 static bool fatal(int err)
 {
-    return err == CF_E_IO || err == CF_E_NOMEM;
+    return err == CF_E_IO || err == CF_E_NOMEM || err == OUTPUT;
 }
 
+// Nothing after the first problem: bytes past a missing block would not
+// be a prefix of the file.
 static int emit(cf_walk *w, const uint8_t *p, size_t len)
 {
-    return w->out && len ? w->out(w->out_ctx, p, len) : CF_OK;
+    if (!w->out || !len || w->first_err)
+        return CF_OK;
+    w->out_err = w->out(w->out_ctx, p, len);
+    return w->out_err ? OUTPUT : CF_OK;
 }
 
 // Checks a dag-pb file node: its UnixFS sizes must add up, and no child may
@@ -55,8 +63,14 @@ static int file_node(const uint8_t *block, size_t len, cf_pbnode *n,
             return CF_E_DAG;
         *total += size;
     }
-    if (u->has_filesize && u->filesize != *total)
+    // An absent filesize is 0, as protobuf reads it: inline data needs one.
+    if (u->filesize != *total)
         return CF_E_DAG;
+    cf_pblink link;
+    at = 0;
+    while (cf_pb_link(n, &at, &link))
+        if (link.name_len)
+            return CF_E_UNIXFS; // file links have empty names
     return CF_OK;
 }
 
@@ -118,13 +132,15 @@ static int walk(cf_walk *w, const cf_cid *cid, const cf_cid *parent,
 
 int cf_walk_file(cf_walk *w, const cf_cid *root, uint64_t *size)
 {
-    w->first_err = CF_OK;
+    w->first_err = w->out_err = CF_OK;
     w->blocks = w->problems = 0;
     *size = 0;
     // Links are checked when decoded; only the root comes from the caller.
     if (!cf_cid_valid(root))
         return CF_E_CODEC;
     int err = walk(w, root, NULL, 0, 0, size);
+    if (err == OUTPUT)
+        return w->out_err;
     if (fatal(err))
         return err;
     return w->first_err;

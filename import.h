@@ -12,7 +12,9 @@
 typedef int (*cf_put_fn)(void *ctx, const cf_cid *cid, const uint8_t *block,
                          size_t len);
 
-enum { CF_LEVELS = 64 }; // 2^64 leaves at fanout 2
+// Leaves are level 0, so the root is at most level CF_DEPTH_MAX: deeper
+// trees the reader would refuse.
+enum { CF_LEVELS = CF_DEPTH_MAX + 1 };
 
 typedef struct {
     cf_pblink *links;

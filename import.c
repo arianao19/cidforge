@@ -73,7 +73,7 @@ static int push(cf_import *im, size_t lvl, const cf_cid *cid, uint64_t tsize,
                 uint64_t fsize)
 {
     if (lvl == CF_LEVELS)
-        return CF_E_TOOBIG;
+        return CF_E_DEPTH;
     cf_level *l = &im->level[lvl];
     if (!l->links) {
         l->links = calloc(im->max_links, sizeof *l->links);

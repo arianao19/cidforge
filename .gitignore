@@ -7,5 +7,6 @@
 /test_cid
 /test_dagpb
 /test_import
+/test_depth
 /test_store
 /test_fuzz

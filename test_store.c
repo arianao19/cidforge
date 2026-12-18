@@ -59,6 +59,19 @@ static void block_file(const cf_cid *cid, char out[CF_PATH_MAX])
              name[len - 2], name);
 }
 
+typedef struct {
+    size_t bytes;
+    int fail; // returned by every call
+} Out;
+
+static int count_out(void *ctx, const uint8_t *p, size_t len)
+{
+    Out *o = ctx;
+    (void)p;
+    o->bytes += len;
+    return o->fail;
+}
+
 static int problems;
 static char last_problem[CF_PATH_MAX];
 static int last_err;
@@ -456,10 +469,43 @@ static void test_walk(void)
     w.report = report;
     assert(cf_walk_file(&w, &node, &size) == CF_E_NOTFOUND);
     assert(problems == 2 && w.problems == 2 && last_err == CF_E_CORRUPT);
+    // Output and report together: nothing after the first problem, or the
+    // output would not be a prefix of the file.
+    Out o = {0, CF_OK};
+    w.out = count_out;
+    w.out_ctx = &o;
+    assert(cf_walk_file(&w, &node, &size) == CF_E_NOTFOUND && o.bytes == 3);
     w.report = NULL;
     assert(!cf_store_put(&s, &leaf[1], (const uint8_t *)"defg", 4));
     assert(!cf_store_put(&s, &leaf[2], (const uint8_t *)"h", 1));
-    assert(!cf_walk_file(&w, &node, &size) && size == 8);
+    o.bytes = 0;
+    assert(!cf_walk_file(&w, &node, &size) && size == 8 && o.bytes == 8);
+    // Any error from the output comes back as it is.
+    o.fail = CF_E_TOOBIG;
+    assert(cf_walk_file(&w, &node, &size) == CF_E_TOOBIG);
+    w.report = report;
+    assert(cf_walk_file(&w, &node, &size) == CF_E_TOOBIG);
+    w.report = NULL;
+    w.out = NULL;
+
+    // Inline data needs a filesize that counts it: absent means 0.
+    cf_cid odd_node;
+    len = 0;
+    static const uint8_t no_size[] = {0x0a, 0x05, 0x08, 0x02, 0x12, 0x01, 0x58};
+    cf_cid_of(&odd_node, CF_DAG_PB, no_size, sizeof no_size);
+    assert(!cf_store_put(&s, &odd_node, no_size, sizeof no_size));
+    assert(cf_walk_file(&w, &odd_node, &size) == CF_E_DAG);
+    // Links of a file node have empty names.
+    links[2].name = (const uint8_t *)"x"; // last, as names sort
+    links[2].name_len = 1;
+    ulen = cf_unixfs_file(ufs, sizeof ufs, 8, sizes, 3);
+    len = cf_pb_encode(block, sizeof block, links, 3, ufs, ulen, true);
+    assert(len);
+    cf_cid_of(&odd_node, CF_DAG_PB, block, len);
+    assert(!cf_store_put(&s, &odd_node, block, len));
+    assert(cf_walk_file(&w, &odd_node, &size) == CF_E_UNIXFS);
+    links[2].name = (const uint8_t *)"";
+    links[2].name_len = 0;
 
     // A node whose sizes disagree with its children is refused.
     sizes[1] = 5;

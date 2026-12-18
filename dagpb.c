@@ -111,8 +111,19 @@ static int link_decode(cf_pblink *l, const uint8_t *p, size_t len)
     return has_hash ? CF_OK : CF_E_PB;
 }
 
+// dag-pb orders links by Name bytes, a prefix first; no Name is the empty
+// one. Equal names keep their order.
+static bool name_before(const cf_pblink *a, const cf_pblink *b)
+{
+    size_t n = a->name_len < b->name_len ? a->name_len : b->name_len;
+    int c = n ? memcmp(a->name, b->name, n) : 0;
+    return c ? c < 0 : a->name_len < b->name_len;
+}
+
 int cf_pb_decode(cf_pbnode *n, const uint8_t *p, size_t len)
 {
+    cf_pblink prev;
+    memset(&prev, 0, sizeof prev);
     memset(n, 0, sizeof *n);
     n->links = p;
     In in = {p, len, 0};
@@ -130,6 +141,9 @@ int cf_pb_decode(cf_pbnode *n, const uint8_t *p, size_t len)
             int err = link_decode(&link, b, blen);
             if (err)
                 return err;
+            if (n->nlinks && name_before(&link, &prev))
+                return CF_E_PB;
+            prev = link;
             n->nlinks++;
             n->links_len = in.at;
         } else if (field == 1) {
@@ -176,6 +190,8 @@ size_t cf_pb_encode(uint8_t *out, size_t cap, const cf_pblink *links,
     Out o = {out, 0, cap, false};
     for (size_t i = 0; i < nlinks; i++) {
         const cf_pblink *l = &links[i];
+        if (i && name_before(l, &links[i - 1]))
+            return 0;
         uint8_t cid[CF_CID_BIN_MAX];
         size_t cid_len = cf_cid_put(&l->cid, cid);
         if (!cid_len)
@@ -193,6 +209,27 @@ size_t cf_pb_encode(uint8_t *out, size_t cap, const cf_pblink *links,
     if (has_data)
         put_bytes(&o, 1, data, data_len);
     return o.full ? 0 : o.len;
+}
+
+// UnixTime: Seconds (1, int64, required) then FractionalNanoseconds (2,
+// fixed32, 1 to 999999999), each once.
+static bool unix_time(const uint8_t *p, size_t len)
+{
+    In in = {p, len, 0};
+    unsigned field, type;
+    uint64_t seconds;
+    if (!get_key(&in, &field, &type) || field != 1 || type != VARINT ||
+        !get_varint(&in, CF_VARINT_MAX, &seconds))
+        return false;
+    if (in.at == in.len)
+        return true;
+    if (!get_key(&in, &field, &type) || field != 2 || type != 5 ||
+        in.len - in.at != 4)
+        return false;
+    const uint8_t *b = p + in.at;
+    uint32_t nanos = (uint32_t)b[0] | (uint32_t)b[1] << 8 |
+                     (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
+    return nanos >= 1 && nanos <= 999999999;
 }
 
 int cf_unixfs_decode(cf_unixfs *u, const uint8_t *p, size_t len)
@@ -234,11 +271,14 @@ int cf_unixfs_decode(cf_unixfs *u, const uint8_t *p, size_t len)
             break;
         case 5: // hashType
         case 6: // fanout
-        case 7: // mode
             ok = type == VARINT && get_varint(&in, CF_VARINT_MAX, &v);
             break;
-        case 8: // mtime, a message
-            ok = type == BYTES && get_bytes(&in, &b, &n);
+        case 7: // mode, a uint32
+            ok = type == VARINT && get_varint(&in, CF_VARINT_MAX, &v) &&
+                 v <= UINT32_MAX;
+            break;
+        case 8: // mtime, a UnixTime message
+            ok = type == BYTES && get_bytes(&in, &b, &n) && unix_time(b, n);
             break;
         default:
             ok = false;
