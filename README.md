@@ -146,7 +146,8 @@ Reverse: 811 blocks put, 10 files read back identically. CIDv0: 178 blocks.
 - Blocks: 2 MiB at most (`CF_BLOCK_MAX`), on put and on read.
 - Chunks: 1 to 1048576 bytes. Links per node on import: 174 (the library
   takes 2 to 1024).
-- DAG depth on read: 32 levels below the root (`CF_DEPTH_MAX`). Reading
+- DAG depth: 32 levels below the root (`CF_DEPTH_MAX`), on read and on
+  import (only reachable on import with a fanout far below 174). Reading
   holds one block per level: 66 MiB in the worst case, a few hundred KiB
   for files cidforge or Kubo made.
 - Import memory: one chunk plus 174 links per tree level.
@@ -155,10 +156,14 @@ Reverse: 811 blocks put, 10 files read back identically. CIDv0: 178 blocks.
 - Work for `verify CID` and `cat` grows with the file size the DAG declares;
   a DAG that links one subtree many times is read that many times.
 - UnixFS fields must be in ascending order with blocksizes unpacked, as
-  Kubo writes them; unknown fields are refused.
+  Kubo writes them; unknown fields are refused. File nodes need a filesize
+  that counts their inline data, and links with empty names. dag-pb links
+  must be sorted by Name.
+- A store holds `VERSION`, `blocks/` with its 1024 shard directories, and
+  `tmp/`. Symbolic links inside it are never followed.
 - Several processes may add to one store at once: each block is one
-  rename. `verify` may run alongside them; it removes only temp files no
-  writer holds.
+  rename. `verify` may run alongside them; it removes only its own temp
+  files (`tmp/PID.SEQ`) that no writer holds.
 
 ## Tested platforms
 

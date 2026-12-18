@@ -80,14 +80,20 @@ chunks is about 4100 files.
 ## Writing a block
 
 1. Hash the bytes; refuse them if they do not match the CID.
-2. If the block's file exists and passes its hash, stop: blocks are
-   immutable, so a second write could only do harm. If it fails its hash,
-   go on and replace it: `block put` or `add` of the good bytes repairs a
-   store.
-3. Make `blocks/XY/` if needed, and sync `blocks/` when it was made.
+2. If the block's file exists and passes its hash, sync `blocks/XY/` and
+   stop: blocks are immutable, and the writer that renamed it may not have
+   synced yet. If it fails its hash, go on and replace it: `block put` or
+   `add` of the good bytes repairs a store.
+3. All 1024 shards are made, and `blocks/` synced, when the store is
+   made; a writer that found a shard just made by another could not tell
+   whether its entry was on disk. A missing shard is made again, and
+   `blocks/` synced.
 4. Create `tmp/PID.SEQ` with `O_EXCL`, lock it (`F_SETLK`), write, sync
    (`F_FULLFSYNC` on macOS, which `fsync` there does not reach).
-5. Rename it to `blocks/XY/CID`, close it, sync `blocks/XY/`.
+   If `F_FULLFSYNC` fails for any reason but lack of support, the write
+   fails: a later `fsync` could return 0 for data already lost.
+5. Rename it to `blocks/XY/CID`, close it, sync `blocks/XY/`. A close error
+   is reported, after the sync.
 
 On Windows the rename is `MoveFileExW` with `MOVEFILE_WRITE_THROUGH`, and
 directories are not synced: NTFS journals the rename, and a directory
@@ -102,12 +108,14 @@ cannot be flushed without write access to it.
 | Disk returns wrong bytes, or a file is edited or truncated | the hash fails; `cat` and `block get` exit 3 naming the block; `verify` lists it |
 | A block is deleted | `cat` exits 4 naming it; `verify CID` lists it |
 | A file that is not a block appears under `blocks/` | never read as a block; `verify` lists it |
-| Disk full or read-only store | `add` and `block put` exit 1; nothing half-written is visible; reads still work |
+| Disk full or read-only store | `add` and `block put` exit 1 when they have a block to write (blocks already present need no write); nothing half-written is visible; reads still work |
+| A symbolic link in the store | never followed: block files open with `O_NOFOLLOW`; `verify` reports links in `blocks/` and does not sweep a `tmp/` that is one |
 | Two writers add the same block | each writes its own temp file; both renames give the same content |
 
 Temp files left by a crash are ignored by every reader. `verify` (of the
-whole store) removes them: it removes a temp file only if it can take the
-file's lock, which a live writer holds from create to rename. If a sweep
+whole store) removes them: it removes only a regular file whose name is a
+temp name (`PID.SEQ`) and whose lock it can take, which a live writer holds
+from create to rename. Anything else in `tmp/` stays. If a sweep
 wins the race between a writer's create and its lock, the writer's rename
 fails with ENOENT and the writer starts over with a new temp file.
 
@@ -145,7 +153,9 @@ block, then:
 - raw: the bytes are file data;
 - dag-pb: the node must decode, hold UnixFS Data of type File (or the
   legacy Raw), have one blocksize per link, no blocksize of 0, and a
-  filesize equal to its inline data plus its blocksizes. Its inline data
+  filesize (0 if absent) equal to its inline data plus its blocksizes,
+  links with empty names, a 32-bit mode and a valid mtime if present. Its
+  inline data
   comes first, then each child in order.
 
 Before a block yields any byte, its total is compared with the blocksize

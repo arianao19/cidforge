@@ -8,7 +8,8 @@
 
 #include "dagpb.h"
 
-// Receives every block, leaves first; the root comes last.
+// Receives every block as it is made: a node after all its children, so
+// inner nodes come between later leaves, and the root last.
 typedef int (*cf_put_fn)(void *ctx, const cf_cid *cid, const uint8_t *block,
                          size_t len);
 
