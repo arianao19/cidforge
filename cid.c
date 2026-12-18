@@ -56,11 +56,22 @@ size_t cf_varint_get(const uint8_t *p, size_t len, size_t max, uint64_t *v)
     return 0;
 }
 
-void cf_cid_of(cf_cid *cid, unsigned codec, const void *data, size_t len)
+bool cf_cid_valid(const cf_cid *cid)
 {
+    return (cid->version == 1 &&
+            (cid->codec == CF_RAW || cid->codec == CF_DAG_PB)) ||
+           (cid->version == 0 && cid->codec == CF_DAG_PB);
+}
+
+int cf_cid_of(cf_cid *cid, unsigned codec, const void *data, size_t len)
+{
+    memset(cid, 0, sizeof *cid); // invalid until the end
+    if (codec != CF_RAW && codec != CF_DAG_PB)
+        return CF_E_CODEC;
+    cf_sha256(data, len, cid->digest);
     cid->version = 1;
     cid->codec = codec;
-    cf_sha256(data, len, cid->digest);
+    return CF_OK;
 }
 
 bool cf_cid_equal(const cf_cid *a, const cf_cid *b)
@@ -72,6 +83,8 @@ bool cf_cid_equal(const cf_cid *a, const cf_cid *b)
 size_t cf_cid_put(const cf_cid *cid, uint8_t out[CF_CID_BIN_MAX])
 {
     size_t n = 0;
+    if (!cf_cid_valid(cid))
+        return 0; // a codec past 0x7f would not fit
     if (cid->version)
         n += cf_varint_put(out + n, 1);
     if (cid->version)
@@ -212,6 +225,9 @@ void cf_cid_format(const cf_cid *cid, char out[CF_CID_STR_MAX])
     size_t len = cf_cid_put(&v1, bytes), n = 0;
     uint32_t acc = 0;
     unsigned bits = 0;
+    out[0] = 0;
+    if (!len)
+        return;
     out[n++] = 'b';
     for (size_t i = 0; i < len; i++) {
         acc = (acc << 8 | bytes[i]) & 0xfff;

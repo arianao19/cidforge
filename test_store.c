@@ -398,6 +398,18 @@ static void test_walk(void)
     cf_cid_of(&node, CF_DAG_PB, block, len);
     assert(!cf_store_put(&s, &node, block, len));
     assert(cf_walk_file(&w, &node, &size) == CF_E_DAG);
+    // A CID built by hand with another codec: refused, never read.
+    cf_cid odd = leaf[0];
+    odd.codec = 0x71;
+    assert(cf_walk_file(&w, &odd, &size) == CF_E_CODEC);
+    uint8_t *got;
+    size_t got_len;
+    assert(cf_store_get(&s, &odd, &got, &got_len) == CF_E_CODEC && !got);
+    assert(cf_store_put(&s, &odd, (const uint8_t *)"abc", 3) == CF_E_CODEC);
+    odd.codec = 0x80;
+    assert(cf_store_get(&s, &odd, &got, &got_len) == CF_E_CODEC);
+    links[0].cid = odd;
+    assert(!cf_pb_encode(block, sizeof block, links, 1, NULL, 0, false));
     // A directory is not a file.
     cf_cid dir;
     cf_cid_of(&dir, CF_DAG_PB, "\x0a\x02\x08\x01", 4);

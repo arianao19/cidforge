@@ -229,11 +229,34 @@ static void test_cid(void)
     }
 }
 
+// A cf_cid built by hand with a codec cidforge does not support: nothing
+// may write past CF_CID_BIN_MAX or CF_CID_STR_MAX, everything refuses it.
+static void test_invalid_struct(void)
+{
+    cf_cid cid;
+    assert(cf_cid_of(&cid, 0x80, "", 0) == CF_E_CODEC); // two-byte codec
+    assert(cf_cid_of(&cid, 0x71, "", 0) == CF_E_CODEC);
+    assert(cf_cid_of(&cid, CF_RAW, "", 0) == CF_OK && cf_cid_valid(&cid));
+    cid.codec = 0x80;
+    assert(!cf_cid_valid(&cid));
+    uint8_t bin[CF_CID_BIN_MAX];
+    char text[CF_CID_STR_MAX];
+    assert(cf_cid_put(&cid, bin) == 0);
+    cf_cid_format(&cid, text);
+    assert(!strcmp(text, ""));
+    cid.codec = CF_RAW;
+    cid.version = 0; // CIDv0 is dag-pb only
+    assert(!cf_cid_valid(&cid) && cf_cid_put(&cid, bin) == 0);
+    cid.version = 2;
+    assert(!cf_cid_valid(&cid));
+}
+
 int main(void)
 {
     test_sha256();
     test_varint();
     test_cid();
+    test_invalid_struct();
     puts("test_cid: ok");
     return 0;
 }

@@ -178,6 +178,8 @@ size_t cf_pb_encode(uint8_t *out, size_t cap, const cf_pblink *links,
         const cf_pblink *l = &links[i];
         uint8_t cid[CF_CID_BIN_MAX];
         size_t cid_len = cf_cid_put(&l->cid, cid);
+        if (!cid_len)
+            return 0;
         put_varint(&o, 2 << 3 | BYTES);
         put_varint(&o, link_len(l, cid_len));
         put_bytes(&o, 1, cid, cid_len);

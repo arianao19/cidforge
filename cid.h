@@ -62,11 +62,15 @@ size_t cf_varint_put(uint8_t *out, uint64_t v);
 // protobuf) from p[0..len); returns the bytes used, 0 on any error.
 size_t cf_varint_get(const uint8_t *p, size_t len, size_t max, uint64_t *v);
 
-// CIDv1 (or CIDv0 if version is 0) of data under codec.
-void cf_cid_of(cf_cid *cid, unsigned codec, const void *data, size_t len);
+// cf_cid_of, cf_cid_get and cf_cid_parse make only valid CIDs: version 1
+// with raw or dag-pb, or version 0 with dag-pb. Every function that takes
+// a cf_cid from a caller checks it again.
+bool cf_cid_valid(const cf_cid *cid);
+// CIDv1 of data under codec; CF_E_CODEC unless raw or dag-pb.
+int cf_cid_of(cf_cid *cid, unsigned codec, const void *data, size_t len);
 bool cf_cid_equal(const cf_cid *a, const cf_cid *b);
 
-// Binary form: 36 bytes for v1, the 34-byte multihash for v0.
+// Binary form: 36 bytes for v1, the 34-byte multihash for v0; 0 if invalid.
 size_t cf_cid_put(const cf_cid *cid, uint8_t out[CF_CID_BIN_MAX]);
 // The whole of p[0..len) must be one CID.
 int cf_cid_get(cf_cid *cid, const uint8_t *p, size_t len);
@@ -74,6 +78,7 @@ int cf_cid_get(cf_cid *cid, const uint8_t *p, size_t len);
 // Text: base32 lower CIDv1 ("b...") or base58btc CIDv0 ("Qm...").
 int cf_cid_parse(cf_cid *cid, const char *text);
 // Always CIDv1 base32 lower: a CIDv0 prints as the CIDv1 of the same block.
+// An invalid CID prints as "".
 void cf_cid_format(const cf_cid *cid, char out[CF_CID_STR_MAX]);
 
 #endif

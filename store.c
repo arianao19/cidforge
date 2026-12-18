@@ -258,6 +258,8 @@ int cf_store_get(cf_store *s, const cf_cid *cid, uint8_t **data, size_t *len)
     char dir[CF_PATH_MAX], file[CF_PATH_MAX];
     *data = NULL;
     *len = 0;
+    if (!cf_cid_valid(cid))
+        return CF_E_CODEC;
     if (!block_path(s, cid, dir, file))
         return CF_E_IO;
     return read_block(file, cid, data, len);
@@ -266,6 +268,8 @@ int cf_store_get(cf_store *s, const cf_cid *cid, uint8_t **data, size_t *len)
 int cf_store_put(cf_store *s, const cf_cid *cid, const uint8_t *data,
                  size_t len)
 {
+    if (!cf_cid_valid(cid))
+        return CF_E_CODEC;
     if (len > CF_BLOCK_MAX)
         return CF_E_TOOBIG;
     cf_cid have;

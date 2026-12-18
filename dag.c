@@ -120,6 +120,10 @@ int cf_walk_file(cf_walk *w, const cf_cid *root, uint64_t *size)
 {
     w->first_err = CF_OK;
     w->blocks = w->problems = 0;
+    *size = 0;
+    // Links are checked when decoded; only the root comes from the caller.
+    if (!cf_cid_valid(root))
+        return CF_E_CODEC;
     int err = walk(w, root, NULL, 0, 0, size);
     if (fatal(err))
         return err;
