@@ -1,0 +1,412 @@
+#define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE // F_FULLFSYNC is hidden under strict POSIX
+#endif
+#include "store.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#ifdef _WIN32
+#include "os.h"
+#else
+#include <dirent.h>
+#include <unistd.h>
+#endif
+
+// The Makefile sets _FILE_OFFSET_BITS=64; without it a 32-bit system could
+// not even stat a file over 2 GiB.
+typedef char cf_off_t_is_64_bits[sizeof(off_t) >= 8 ? 1 : -1];
+
+static const char version_text[] = "cidforge store 1\n";
+
+static bool path(char out[CF_PATH_MAX], const char *fmt, const char *a,
+                 const char *b)
+{
+    int n = snprintf(out, CF_PATH_MAX, fmt, a, b);
+    if (n < 0 || n >= CF_PATH_MAX) {
+        errno = ENAMETOOLONG;
+        return false;
+    }
+    return true;
+}
+
+// The shard directory and file of a block.
+static bool block_path(const cf_store *s, const cf_cid *cid,
+                       char dir[CF_PATH_MAX], char file[CF_PATH_MAX])
+{
+    char name[CF_CID_STR_MAX], shard[3];
+    cf_cid_format(cid, name);
+    size_t len = strlen(name);
+    shard[0] = name[len - 3];
+    shard[1] = name[len - 2];
+    shard[2] = 0;
+    return path(dir, "%s/blocks/%s", s->root, shard) &&
+           path(file, "%s/%s", dir, name);
+}
+
+static bool write_all(int fd, const uint8_t *p, size_t len)
+{
+    while (len) {
+        ssize_t n = write(fd, p, len);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            return false;
+        p += n;
+        len -= (size_t)n;
+    }
+    return true;
+}
+
+static bool durable(int fd)
+{
+#ifdef F_FULLFSYNC
+    // Darwin's fsync stops at the drive's volatile cache; F_FULLFSYNC flushes
+    // it. Some filesystems refuse it: fall back to fsync.
+    if (fcntl(fd, F_FULLFSYNC) == 0)
+        return true;
+#endif
+    return fsync(fd) == 0;
+}
+
+static bool sync_dir(const char *dir)
+{
+#ifdef _WIN32
+    // Renames are write-through (os_rename) and NTFS journals directory
+    // changes; a directory cannot be flushed without write access to it.
+    (void)dir;
+    return true;
+#else
+    int fd = open(dir, O_RDONLY);
+    if (fd < 0)
+        return false;
+    // Some systems cannot fsync a directory (EINVAL); their metadata is then
+    // as durable as it gets.
+    bool ok = durable(fd) || errno == EINVAL || errno == EBADF;
+    close(fd);
+    return ok;
+#endif
+}
+
+// Writers hold this on their temp file until the rename; a sweeper that
+// gets it knows no writer is left.
+static bool try_lock(int fd)
+{
+    struct flock lock;
+    memset(&lock, 0, sizeof lock);
+    lock.l_type = F_WRLCK;
+    lock.l_whence = SEEK_SET;
+    return fcntl(fd, F_SETLK, &lock) == 0;
+}
+
+static bool make_dir(const char *dir, bool *made)
+{
+    *made = mkdir(dir, 0755) == 0;
+    if (*made || errno == EEXIST)
+        return true;
+    // Some systems say EACCES, not EEXIST, in a directory we cannot write.
+    int error = errno;
+    struct stat st;
+    if (stat(dir, &st) == 0 && S_ISDIR(st.st_mode))
+        return true;
+    errno = error;
+    return false;
+}
+
+enum { RETRY = -1 };
+
+// Temp file, sync, rename, sync the directory: after a crash the name holds
+// the whole block or nothing.
+static int write_file(cf_store *s, const char *dir, const char *file,
+                      const uint8_t *data, size_t len)
+{
+    char tmp[CF_PATH_MAX], tag[48];
+    int fd = -1;
+    for (unsigned i = 0; i < 64 && fd < 0; i++) {
+        snprintf(tag, sizeof tag, "%ld.%u", (long)getpid(), s->seq++);
+        if (!path(tmp, "%s/tmp/%s", s->root, tag))
+            return CF_E_IO;
+        fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (fd < 0 && errno != EEXIST)
+            return CF_E_IO;
+        if (fd >= 0 && !try_lock(fd)) { // a sweeper got it first
+            close(fd);
+            fd = -1;
+        }
+    }
+    if (fd < 0)
+        return CF_E_IO;
+    bool ok = write_all(fd, data, len) && durable(fd) && rename(tmp, file) == 0;
+    int error = errno;
+    close(fd);
+    if (!ok) {
+        unlink(tmp);
+        errno = error;
+        // A sweeper removed the file between our open and lock.
+        return error == ENOENT ? RETRY : CF_E_IO;
+    }
+    return sync_dir(dir) ? CF_OK : CF_E_IO;
+}
+
+static int put_file(cf_store *s, const char *dir, const char *file,
+                    const uint8_t *data, size_t len)
+{
+    int err = write_file(s, dir, file, data, len);
+    if (err == RETRY)
+        err = write_file(s, dir, file, data, len);
+    if (err == RETRY) {
+        errno = ENOENT;
+        err = CF_E_IO;
+    }
+    return err;
+}
+
+int cf_store_open(cf_store *s, const char *root, bool create)
+{
+    memset(s, 0, sizeof *s);
+    char file[CF_PATH_MAX], dir[CF_PATH_MAX];
+    if (!path(s->root, "%s%s", root, "") ||
+        !path(file, "%s/%s", root, "VERSION"))
+        return CF_E_IO;
+    bool made;
+    if (create) {
+        if (!make_dir(root, &made) || !path(dir, "%s/%s", root, "..") ||
+            (made && !sync_dir(dir)) || !path(dir, "%s/%s", root, "blocks") ||
+            !make_dir(dir, &made) || !path(dir, "%s/%s", root, "tmp") ||
+            !make_dir(dir, &made))
+            return CF_E_IO;
+    }
+    char text[sizeof version_text];
+    int fd = open(file, O_RDONLY);
+    if (fd < 0 && errno == ENOENT && create)
+        return put_file(s, root, file, (const uint8_t *)version_text,
+                        sizeof version_text - 1);
+    if (fd < 0)
+        return errno == ENOENT ? CF_E_STORE : CF_E_IO;
+    ssize_t n = read(fd, text, sizeof text);
+    close(fd);
+    if (n < 0)
+        return CF_E_IO;
+    if ((size_t)n != sizeof version_text - 1 ||
+        memcmp(text, version_text, (size_t)n)) {
+        errno = EINVAL;
+        return CF_E_STORE;
+    }
+    return CF_OK;
+}
+
+static int read_block(const char *file, const cf_cid *cid, uint8_t **data,
+                      size_t *len)
+{
+    *data = NULL;
+    *len = 0;
+    int fd = open(file, O_RDONLY);
+    if (fd < 0)
+        return errno == ENOENT ? CF_E_NOTFOUND : CF_E_IO;
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        int error = errno;
+        close(fd);
+        errno = error;
+        return CF_E_IO;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_size < 0 || st.st_size > CF_BLOCK_MAX) {
+        close(fd);
+        return CF_E_CORRUPT;
+    }
+    // One byte more than the size: a file that grew is caught too.
+    size_t want = (size_t)st.st_size + 1, got = 0;
+    uint8_t *buf = malloc(want);
+    if (!buf) {
+        close(fd);
+        return CF_E_NOMEM;
+    }
+    while (got < want) {
+        ssize_t n = read(fd, buf + got, want - got);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0) {
+            int error = errno;
+            free(buf);
+            close(fd);
+            errno = error;
+            return CF_E_IO;
+        }
+        if (n == 0)
+            break;
+        got += (size_t)n;
+    }
+    close(fd);
+    cf_cid have;
+    cf_cid_of(&have, cid->codec, buf, got);
+    if (got != want - 1 || !cf_cid_equal(&have, cid)) {
+        free(buf);
+        return CF_E_CORRUPT;
+    }
+    *data = buf;
+    *len = got;
+    return CF_OK;
+}
+
+int cf_store_get(cf_store *s, const cf_cid *cid, uint8_t **data, size_t *len)
+{
+    char dir[CF_PATH_MAX], file[CF_PATH_MAX];
+    *data = NULL;
+    *len = 0;
+    if (!block_path(s, cid, dir, file))
+        return CF_E_IO;
+    return read_block(file, cid, data, len);
+}
+
+int cf_store_put(cf_store *s, const cf_cid *cid, const uint8_t *data,
+                 size_t len)
+{
+    if (len > CF_BLOCK_MAX)
+        return CF_E_TOOBIG;
+    cf_cid have;
+    cf_cid_of(&have, cid->codec, data, len);
+    if (!cf_cid_equal(&have, cid))
+        return CF_E_CORRUPT;
+    char dir[CF_PATH_MAX], file[CF_PATH_MAX];
+    if (!block_path(s, cid, dir, file))
+        return CF_E_IO;
+    uint8_t *old;
+    size_t old_len;
+    int err = read_block(file, cid, &old, &old_len);
+    free(old);
+    if (err != CF_E_NOTFOUND && err != CF_E_CORRUPT)
+        return err; // present and intact, or unreadable
+    bool made;
+    if (!make_dir(dir, &made))
+        return CF_E_IO;
+    if (made) {
+        char blocks[CF_PATH_MAX];
+        if (!path(blocks, "%s/%s", s->root, "blocks") || !sync_dir(blocks))
+            return CF_E_IO;
+    }
+    return put_file(s, dir, file, data, len);
+}
+
+static bool is_dot(const char *name)
+{
+    return !strcmp(name, ".") || !strcmp(name, "..");
+}
+
+// A canonical block name in the right shard; anything else does not belong.
+static bool block_name(const char *shard, const char *name, cf_cid *cid)
+{
+    char canon[CF_CID_STR_MAX];
+    if (cf_cid_parse(cid, name) || cid->version != 1)
+        return false;
+    cf_cid_format(cid, canon);
+    size_t len = strlen(canon);
+    return !strcmp(canon, name) && shard[0] == canon[len - 3] &&
+           shard[1] == canon[len - 2] && !shard[2];
+}
+
+static int check_shard(cf_store *s, const char *shard, cf_report_fn report,
+                       void *ctx, uint64_t *blocks)
+{
+    char dir[CF_PATH_MAX], file[CF_PATH_MAX], rel[CF_PATH_MAX];
+    if (!path(dir, "%s/blocks/%s", s->root, shard))
+        return CF_E_IO;
+    DIR *d = opendir(dir);
+    if (!d) {
+        if (errno == ENOTDIR && path(rel, "blocks/%s%s", shard, "")) {
+            report(ctx, rel, CF_E_STORE);
+            return CF_OK;
+        }
+        return CF_E_IO;
+    }
+    struct dirent *e;
+    errno = 0;
+    while ((e = readdir(d))) {
+        if (is_dot(e->d_name))
+            continue;
+        cf_cid cid;
+        if (!block_name(shard, e->d_name, &cid)) {
+            if (path(rel, "blocks/%s/%s", shard, e->d_name))
+                report(ctx, rel, CF_E_STORE);
+            errno = 0;
+            continue;
+        }
+        (*blocks)++;
+        uint8_t *data = NULL;
+        size_t len;
+        int err = path(file, "%s/%s", dir, e->d_name)
+                      ? read_block(file, &cid, &data, &len)
+                      : CF_E_IO;
+        free(data);
+        if (err == CF_E_NOMEM) {
+            closedir(d);
+            return err;
+        }
+        if (err) // errno still says why for CF_E_IO
+            report(ctx, e->d_name, err);
+        errno = 0;
+    }
+    int error = errno;
+    closedir(d);
+    errno = error;
+    return error ? CF_E_IO : CF_OK;
+}
+
+int cf_store_check(cf_store *s, cf_report_fn report, void *ctx,
+                   uint64_t *blocks)
+{
+    char dir[CF_PATH_MAX], rel[CF_PATH_MAX];
+    *blocks = 0;
+    if (!path(dir, "%s/%s", s->root, "blocks"))
+        return CF_E_IO;
+    DIR *d = opendir(dir);
+    if (!d)
+        return CF_E_IO;
+    struct dirent *e;
+    int err = CF_OK;
+    errno = 0;
+    while (!err && (e = readdir(d))) {
+        const char *n = e->d_name;
+        if (is_dot(n))
+            continue;
+        if (strlen(n) == 2 && strchr("abcdefghijklmnopqrstuvwxyz234567", n[0]) &&
+            strchr("abcdefghijklmnopqrstuvwxyz234567", n[1]))
+            err = check_shard(s, n, report, ctx, blocks);
+        else if (path(rel, "blocks/%s%s", n, ""))
+            report(ctx, rel, CF_E_STORE);
+        errno = 0;
+    }
+    int error = errno;
+    closedir(d);
+    errno = error;
+    return err ? err : error ? CF_E_IO : CF_OK;
+}
+
+int cf_store_sweep(cf_store *s, unsigned *removed, unsigned *kept)
+{
+    char dir[CF_PATH_MAX], file[CF_PATH_MAX];
+    *removed = *kept = 0;
+    if (!path(dir, "%s/%s", s->root, "tmp"))
+        return CF_E_IO;
+    DIR *d = opendir(dir);
+    if (!d)
+        return errno == ENOENT ? CF_OK : CF_E_IO;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (is_dot(e->d_name))
+            continue;
+        int fd = path(file, "%s/%s", dir, e->d_name) ? open(file, O_RDWR) : -1;
+        if (fd >= 0 && try_lock(fd) && unlink(file) == 0)
+            (*removed)++;
+        else
+            (*kept)++;
+        if (fd >= 0)
+            close(fd);
+    }
+    closedir(d);
+    return CF_OK;
+}

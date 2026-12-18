@@ -8,9 +8,9 @@ LDLIBS_Windows_NT = -static
 LDLIBS ?= $(LDLIBS_$(OS))
 CFLAGS = -O2 $(STD) -Wall -Wextra -Wpedantic $(WERROR) -D_FILE_OFFSET_BITS=64 $(CPPFLAGS)
 
-SRC = cid.c sha256.c dagpb.c import.c os_win.c
-HDR = cid.h sha256.h dagpb.h import.h os.h
-TESTS = test_cid test_dagpb test_import
+SRC = cid.c sha256.c dagpb.c import.c store.c dag.c os_win.c
+HDR = cid.h sha256.h dagpb.h import.h store.h dag.h os.h
+TESTS = test_cid test_dagpb test_import test_store test_fuzz
 
 gen: gen.c testgen.h
 	$(CC) $(CFLAGS) -o $@ gen.c $(LDLIBS)
@@ -24,11 +24,19 @@ test_dagpb: test_dagpb.c $(SRC) $(HDR)
 test_import: test_import.c testgen.h $(SRC) $(HDR)
 	$(CC) $(CFLAGS) -o $@ test_import.c $(SRC) $(LDLIBS)
 
+test_store: test_store.c $(SRC) $(HDR)
+	$(CC) $(CFLAGS) -o $@ test_store.c $(SRC) $(LDLIBS)
+
+test_fuzz: test_fuzz.c $(SRC) $(HDR)
+	$(CC) $(CFLAGS) -o $@ test_fuzz.c $(SRC) $(LDLIBS)
+
 .PHONY: test clean
 test: gen $(TESTS)
 	./test_cid
 	./test_dagpb
 	./test_import
+	./test_store
+	./test_fuzz
 
 clean:
 	rm -f gen $(TESTS)
