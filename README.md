@@ -176,11 +176,11 @@ Reverse: 811 blocks put, 10 files read back identically. CIDv0: 178 blocks.
 | Debian 12, aarch64 (Raspberry Pi) | GCC 12.2 | C11, C99, ASan+UBSan |
 | FreeBSD 15.1, amd64 | clang 19.1 | C11, C99 (BSD make and GNU make), `-m32` C11 and C99, ASan+UBSan |
 
-Windows (mingw-w64): every program compiles without warnings with GCC 12
-(Debian's mingw-w64, msvcrt) in C11 and C99; not run. Big-endian (s390x):
-not run; all multi-byte values are built and read a byte at a time.
-`.github/workflows/ci.yml` (Ubuntu, macOS, FreeBSD, Windows UCRT64) has not
-run yet.
+CI (`.github/workflows/ci.yml`) runs the same on every push: Ubuntu and
+macOS (C11, C99, ASan+UBSan), FreeBSD, and native Windows on GitHub's
+`windows-latest` (mingw-w64 UCRT64, C11 and C99). On Windows `test_cli.sh`
+skips the read-only store and `/dev/full` checks and says so. Big-endian
+(s390x): not run; all multi-byte values are built and read a byte at a time.
 
 ## Files
 
