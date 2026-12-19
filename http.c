@@ -125,6 +125,83 @@ static bool digit(char c)
     return c >= '0' && c <= '9';
 }
 
+// Accept names the raw type with a quality above 0 (RFC 9110 12.4.2):
+// "q=0" in any of its spellings excludes it.
+static bool accepts_raw(span list)
+{
+    size_t at = 0;
+    while (at < list.len) {
+        size_t start = at;
+        while (at < list.len && list.p[at] != ',')
+            at++;
+        span elem = {list.p + start, at - start};
+        if (at < list.len)
+            at++;
+        const char *end = elem.p + elem.len;
+        const char *semi = memchr(elem.p, ';', elem.len);
+        span type = trim(elem.p, (size_t)((semi ? semi : end) - elem.p));
+        if (!ieq(type, "application/vnd.ipld.raw"))
+            continue;
+        bool zero = false;
+        while (semi) {
+            const char *from = semi + 1;
+            semi = memchr(from, ';', (size_t)(end - from));
+            span param = trim(from, (size_t)((semi ? semi : end) - from));
+            if (param.len < 2 || lower((unsigned char)param.p[0]) != 'q' ||
+                param.p[1] != '=')
+                continue;
+            // qvalue = "0" ["." 0*3DIGIT] / "1" ...: zero is 0, 0., 0.0...
+            zero = param.len > 2 && param.p[2] == '0' &&
+                   (param.len == 3 || param.p[3] == '.');
+            for (size_t i = 4; zero && i < param.len; i++)
+                zero = param.p[i] == '0';
+        }
+        if (!zero)
+            return true;
+    }
+    return false;
+}
+
+// If-None-Match = "*" / #entity-tag, entity-tag = [W/] DQUOTE *etagc
+// DQUOTE. Tags are taken whole, so a comma inside one splits nothing; a
+// malformed list matches nothing.
+static bool tag_matches(span v, const char *etag)
+{
+    if (eq(v, "*"))
+        return true;
+    size_t i = 0;
+    for (;;) {
+        while (i < v.len && (v.p[i] == ' ' || v.p[i] == '\t' || v.p[i] == ','))
+            i++;
+        if (i == v.len)
+            return false;
+        if (v.len - i >= 2 && !memcmp(v.p + i, "W/", 2))
+            i += 2;
+        if (i == v.len || v.p[i] != '"')
+            return false;
+        const char *close = memchr(v.p + i + 1, '"', v.len - i - 1);
+        if (!close)
+            return false;
+        span tag = {v.p + i, (size_t)(close - (v.p + i)) + 1};
+        if (eq(tag, etag))
+            return true;
+        i = (size_t)(close - v.p) + 1;
+    }
+}
+
+// uri-host [":" port] (RFC 3986), or empty: the characters an authority
+// may hold. Enough to refuse spaces, slashes and other junk.
+static bool authority(span v)
+{
+    for (size_t i = 0; i < v.len; i++) {
+        unsigned char c = (unsigned char)v.p[i];
+        if (!(digit((char)c) || (c >= 'a' && c <= 'z') ||
+              (c >= 'A' && c <= 'Z') || (c && strchr("-._~%!$&'()*+,;=:[]", c))))
+            return false;
+    }
+    return true;
+}
+
 // /ipfs/{cid}[?{params}], nothing after the CID: the only form raw block
 // requests have. *format: 0 absent, 1 raw, -1 anything else.
 static int target(cf_http_req *r, span t, int *format)
@@ -167,6 +244,8 @@ int cf_http_request(cf_http_req *r, const char *p, size_t len, size_t *used)
 {
     memset(r, 0, sizeof *r);
     *used = 0;
+    // Known before any limit is checked: a HEAD gets no body, errors too.
+    r->head = len >= 5 && !memcmp(p, "HEAD ", 5);
     size_t hl = head_len(p, len);
     if (!hl) {
         if (len < CF_HTTP_HEAD_MAX)
@@ -220,14 +299,17 @@ int cf_http_request(cf_http_req *r, const char *p, size_t len, size_t *used)
             return 431;
         if (!field(line, &name, &value))
             return 400;
-        if (ieq(name, "host"))
+        if (ieq(name, "host")) {
+            if (!authority(value))
+                return 400;
             hosts++;
+        }
         else if (ieq(name, "content-length") && !eq(value, "0"))
             return 400; // requests have no body
         else if (ieq(name, "transfer-encoding"))
             return 400;
         else if (ieq(name, "accept"))
-            accept |= has_elem(value, "application/vnd.ipld.raw");
+            accept |= accepts_raw(value);
         else if (ieq(name, "connection"))
             close |= has_elem(value, "close");
         else if (ieq(name, "cache-control"))
@@ -255,16 +337,8 @@ int cf_http_request(cf_http_req *r, const char *p, size_t len, size_t *used)
         strcat(etag, text);
         strcat(etag, ".raw\"");
     }
-    for (unsigned i = 0; i < ntags; i++) {
-        size_t e_at = 0;
-        span e;
-        while (next_elem(tags[i], &e_at, &e)) {
-            if (e.len > 2 && !memcmp(e.p, "W/", 2))
-                e = (span){e.p + 2, e.len - 2};
-            if (eq(e, "*") || eq(e, etag))
-                r->not_modified = true;
-        }
-    }
+    for (unsigned i = 0; i < ntags; i++)
+        r->not_modified |= tag_matches(tags[i], etag);
     *used = hl;
     return 200;
 }
@@ -289,7 +363,8 @@ int cf_http_response(cf_http_resp *r, const char *p, size_t len, size_t *used)
     // reason is empty, as some servers send it.
     if (!next_line(p, hl, &at, &line) || line.len < 12 ||
         (memcmp(line.p, "HTTP/1.1 ", 9) && memcmp(line.p, "HTTP/1.0 ", 9)) ||
-        !digit(line.p[9]) || !digit(line.p[10]) || !digit(line.p[11]) ||
+        line.p[9] < '1' || line.p[9] > '5' || // 100 to 599 (RFC 9110 15)
+        !digit(line.p[10]) || !digit(line.p[11]) ||
         (line.len > 12 && line.p[12] != ' '))
         return bad(r, "malformed status line");
     for (size_t i = 12; i < line.len; i++) {

@@ -189,6 +189,48 @@ static void requests(void)
     snprintf(extra, sizeof extra, "If-None-Match: \"%s\"\r\n", cid);
     assert(req(get(extra), &r, &used) == 200 && !r.not_modified);
 
+    // A comma inside a quoted tag does not start a new element.
+    assert(req(get("If-None-Match: \"a,*,b\"\r\n"), &r, &used) == 200 &&
+           !r.not_modified);
+    assert(req(get("If-None-Match: \"a\", *\r\n"), &r, &used) == 200 &&
+           !r.not_modified); // * is only valid alone
+    assert(req(get("If-None-Match: W/\"x\",W/\"y\"\r\n"), &r, &used) == 200 &&
+           !r.not_modified);
+    snprintf(extra, sizeof extra, "If-None-Match: \"a,b\",\"%s.raw\"\r\n", cid);
+    assert(req(get(extra), &r, &used) == 200 && r.not_modified);
+
+    // q=0 in Accept excludes the type.
+    snprintf(t, sizeof t,
+             "GET /ipfs/%s HTTP/1.1\r\nHost: h\r\nAccept: %s\r\n\r\n", cid,
+             "application/vnd.ipld.raw;q=0");
+    assert(req_status(t) == 406);
+    snprintf(t, sizeof t,
+             "GET /ipfs/%s HTTP/1.1\r\nHost: h\r\nAccept: %s\r\n\r\n", cid,
+             "application/vnd.ipld.raw ; Q=0.000, text/html");
+    assert(req_status(t) == 406);
+    snprintf(t, sizeof t,
+             "GET /ipfs/%s HTTP/1.1\r\nHost: h\r\nAccept: %s\r\n\r\n", cid,
+             "application/vnd.ipld.raw;q=0.001");
+    assert(req_status(t) == 200);
+    snprintf(t, sizeof t,
+             "GET /ipfs/%s HTTP/1.1\r\nHost: h\r\nAccept: %s\r\n\r\n", cid,
+             "application/vnd.ipld.raw;q=0, application/vnd.ipld.raw");
+    assert(req_status(t) == 200);
+
+    // Host must be an authority.
+    snprintf(t, sizeof t, "GET /ipfs/%s?format=raw HTTP/1.1\r\nHost: %s\r\n\r\n",
+             cid, "bad host");
+    assert(req_status(t) == 400);
+    snprintf(t, sizeof t, "GET /ipfs/%s?format=raw HTTP/1.1\r\nHost: %s\r\n\r\n",
+             cid, "a/b");
+    assert(req_status(t) == 400);
+    snprintf(t, sizeof t, "GET /ipfs/%s?format=raw HTTP/1.1\r\nHost: %s\r\n\r\n",
+             cid, "[::1]:8080");
+    assert(req_status(t) == 200);
+    snprintf(t, sizeof t, "GET /ipfs/%s?format=raw HTTP/1.1\r\nHost:\r\n\r\n",
+             cid);
+    assert(req_status(t) == 200); // empty is allowed (RFC 9112 3.2)
+
     // Field count: Host and 31 more is the limit.
     char many[4096] = "";
     for (int i = 0; i < 31; i++)
@@ -213,6 +255,12 @@ static void requests(void)
     memmove(big + 101, big + 100, n - 100);
     big[100] = 'a';
     assert(cf_http_request(&r, big, n + 1, &used) == 431);
+    // Too large, but still HEAD: the answer must have no body.
+    memcpy(big, "HEAD ", 5);
+    assert(cf_http_request(&r, big, n + 1, &used) == 431 && r.head);
+    memset(big, 'a', CF_HTTP_HEAD_MAX);
+    memcpy(big, "HEAD /", 6);
+    assert(cf_http_request(&r, big, CF_HTTP_HEAD_MAX, &used) == 414 && r.head);
     memset(big, 'a', CF_HTTP_HEAD_MAX);
     assert(cf_http_request(&r, big, CF_HTTP_HEAD_MAX - 1, &used) == 0);
     assert(cf_http_request(&r, big, CF_HTTP_HEAD_MAX, &used) == 414);
@@ -257,6 +305,11 @@ static void responses(void)
     assert(resp("HTTP/1.0 200 OK\r\n\r\n", &r) == 1 && !r.keep);
     assert(resp("HTTP/1.1 20 OK\r\n\r\n", &r) == -1);
     assert(resp("HTTP/1.1 2000 OK\r\n\r\n", &r) == -1);
+    assert(resp("HTTP/1.1 999 Error\r\n\r\n", &r) == -1);
+    assert(resp("HTTP/1.1 600 X\r\n\r\n", &r) == -1);
+    assert(resp("HTTP/1.1 099 X\r\n\r\n", &r) == -1);
+    assert(resp("HTTP/1.1 100 X\r\n\r\n", &r) == 1);
+    assert(resp("HTTP/1.1 599 X\r\n\r\n", &r) == 1);
     assert(resp("HTTP/2 200 OK\r\n\r\n", &r) == -1);
     assert(resp("http/1.1 200 OK\r\n\r\n", &r) == -1);
     assert(resp("HTTP/1.1 200 O\x01K\r\n\r\n", &r) == -1);
