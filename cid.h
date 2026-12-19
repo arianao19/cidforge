@@ -27,7 +27,9 @@ enum cf_err {
     CF_E_NOTFILE,     // UnixFS node that is not a file (directory, symlink...)
     CF_E_DAG,         // nodes decode but their sizes disagree
     CF_E_DEPTH,       // DAG deeper than CF_DEPTH_MAX
-    CF_E_STORE        // not a cidforge store, or a file that does not belong
+    CF_E_STORE,       // not a cidforge store, or a file that does not belong
+    CF_E_HTTP,        // a peer's response breaks the protocol subset
+    CF_E_NET          // a peer cannot be reached, timed out or hung up
 };
 
 const char *cf_strerror(int err);

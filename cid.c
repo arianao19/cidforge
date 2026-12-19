@@ -24,6 +24,8 @@ const char *cf_strerror(int err)
     case CF_E_DAG: return "DAG sizes disagree";
     case CF_E_DEPTH: return "DAG too deep";
     case CF_E_STORE: return "not a cidforge store, or an unexpected file in one";
+    case CF_E_HTTP: return "bad HTTP response";
+    case CF_E_NET: return "network error";
     default: return "unknown error";
     }
 }

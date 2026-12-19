@@ -1,0 +1,336 @@
+#include "http.h"
+
+#include <string.h>
+
+typedef struct {
+    const char *p;
+    size_t len;
+} span;
+
+static bool tchar(unsigned char c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+           (c >= 'A' && c <= 'Z') || (c && strchr("!#$%&'*+-.^_`|~", c));
+}
+
+static unsigned char lower(unsigned char c)
+{
+    return c >= 'A' && c <= 'Z' ? (unsigned char)(c + 32) : c;
+}
+
+// s is the lowercase literal; case is ignored in the span only.
+static bool ieq(span a, const char *s)
+{
+    if (strlen(s) != a.len)
+        return false;
+    for (size_t i = 0; i < a.len; i++)
+        if (lower((unsigned char)a.p[i]) != (unsigned char)s[i])
+            return false;
+    return true;
+}
+
+static bool eq(span a, const char *s)
+{
+    return strlen(s) == a.len && !memcmp(a.p, s, a.len);
+}
+
+static span trim(const char *p, size_t len) // optional whitespace
+{
+    while (len && (*p == ' ' || *p == '\t')) {
+        p++;
+        len--;
+    }
+    while (len && (p[len - 1] == ' ' || p[len - 1] == '\t'))
+        len--;
+    return (span){p, len};
+}
+
+// The element after *at in a comma-separated list, trimmed and without its
+// parameters (after ';'). Empty elements are skipped (RFC 9110 5.6.1).
+static bool next_elem(span list, size_t *at, span *out)
+{
+    while (*at < list.len) {
+        size_t start = *at, end;
+        while (*at < list.len && list.p[*at] != ',')
+            (*at)++;
+        end = *at;
+        if (*at < list.len)
+            (*at)++;
+        const char *semi = memchr(list.p + start, ';', end - start);
+        if (semi)
+            end = (size_t)(semi - list.p);
+        *out = trim(list.p + start, end - start);
+        if (out->len)
+            return true;
+    }
+    return false;
+}
+
+static bool has_elem(span list, const char *lit)
+{
+    size_t at = 0;
+    span e;
+    while (next_elem(list, &at, &e))
+        if (ieq(e, lit))
+            return true;
+    return false;
+}
+
+// Length of the head through its CRLF CRLF, or 0 if not within the limit.
+static size_t head_len(const char *p, size_t len)
+{
+    if (len > CF_HTTP_HEAD_MAX)
+        len = CF_HTTP_HEAD_MAX;
+    for (size_t i = 3; i < len; i++)
+        if (p[i] == '\n' && p[i - 1] == '\r' && p[i - 2] == '\n' &&
+            p[i - 3] == '\r')
+            return i + 1;
+    return 0;
+}
+
+// The line at *at, without its CRLF; false at the empty line that ends the
+// head. head_len found that line, so the scan stops there at the latest.
+// A lone CR or LF stays in the line, for the caller to refuse.
+static bool next_line(const char *p, size_t len, size_t *at, span *line)
+{
+    size_t start = *at, i = start;
+    while (i + 1 < len && !(p[i] == '\r' && p[i + 1] == '\n'))
+        i++;
+    *line = (span){p + start, i - start};
+    *at = i + 2;
+    return i > start;
+}
+
+// name ":" OWS value OWS. No whitespace before the colon or at the start of
+// the line (obsolete folding); no control bytes but HT in the value.
+static bool field(span line, span *name, span *value)
+{
+    size_t i = 0;
+    while (i < line.len && tchar((unsigned char)line.p[i]))
+        i++;
+    if (!i || i == line.len || line.p[i] != ':')
+        return false;
+    *name = (span){line.p, i};
+    for (size_t j = i + 1; j < line.len; j++) {
+        unsigned char c = (unsigned char)line.p[j];
+        if (c != '\t' && (c < 0x20 || c == 0x7f))
+            return false;
+    }
+    *value = trim(line.p + i + 1, line.len - i - 1);
+    return true;
+}
+
+static bool digit(char c)
+{
+    return c >= '0' && c <= '9';
+}
+
+// /ipfs/{cid}[?{params}], nothing after the CID: the only form raw block
+// requests have. *format: 0 absent, 1 raw, -1 anything else.
+static int target(cf_http_req *r, span t, int *format)
+{
+    static const char prefix[] = "/ipfs/";
+    *format = 0;
+    if (t.len < sizeof prefix - 1 || memcmp(t.p, prefix, sizeof prefix - 1))
+        return 404;
+    span id = {t.p + sizeof prefix - 1, t.len - (sizeof prefix - 1)};
+    span query = {NULL, 0};
+    const char *q = memchr(id.p, '?', id.len);
+    if (q) {
+        query = (span){q + 1, (size_t)(id.p + id.len - q - 1)};
+        id.len = (size_t)(q - id.p);
+    }
+    char text[CF_CID_STR_MAX];
+    if (!id.len || id.len >= sizeof text || memchr(id.p, '/', id.len))
+        return 400;
+    memcpy(text, id.p, id.len);
+    text[id.len] = 0;
+    if (!strcmp(text, "bafkqaaa"))
+        r->probe = true;
+    else if (cf_cid_parse(&r->cid, text))
+        return 400;
+    size_t at = 0;
+    while (at < query.len) {
+        size_t start = at;
+        while (at < query.len && query.p[at] != '&')
+            at++;
+        span param = {query.p + start, at - start};
+        if (at < query.len)
+            at++;
+        if (param.len >= 7 && !memcmp(param.p, "format=", 7))
+            *format = eq((span){param.p + 7, param.len - 7}, "raw") ? 1 : -1;
+    }
+    return 200;
+}
+
+int cf_http_request(cf_http_req *r, const char *p, size_t len, size_t *used)
+{
+    memset(r, 0, sizeof *r);
+    *used = 0;
+    size_t hl = head_len(p, len);
+    if (!hl) {
+        if (len < CF_HTTP_HEAD_MAX)
+            return 0;
+        for (size_t i = 1; i < CF_HTTP_HEAD_MAX; i++)
+            if (p[i] == '\n' && p[i - 1] == '\r')
+                return 431;
+        return 414;
+    }
+    size_t at = 0;
+    span line, name, value;
+    if (!next_line(p, hl, &at, &line))
+        return 400;
+    // method SP request-target SP HTTP-version, single spaces.
+    const char *sp1 = memchr(line.p, ' ', line.len);
+    if (!sp1)
+        return 400;
+    span method = {line.p, (size_t)(sp1 - line.p)};
+    span rest = {sp1 + 1, line.len - method.len - 1};
+    const char *sp2 = memchr(rest.p, ' ', rest.len);
+    if (!sp2 || !method.len)
+        return 400;
+    span t = {rest.p, (size_t)(sp2 - rest.p)};
+    span version = {sp2 + 1, rest.len - t.len - 1};
+    for (size_t i = 0; i < method.len; i++)
+        if (!tchar((unsigned char)method.p[i]))
+            return 400;
+    if (!t.len)
+        return 400;
+    for (size_t i = 0; i < t.len; i++)
+        if (t.p[i] < 0x21 || t.p[i] > 0x7e)
+            return 400;
+    r->head = eq(method, "HEAD");
+    bool v11 = eq(version, "HTTP/1.1");
+    if (!v11 && !eq(version, "HTTP/1.0")) {
+        if (version.len == 8 && !memcmp(version.p, "HTTP/", 5) &&
+            digit(version.p[5]) && version.p[6] == '.' &&
+            digit(version.p[7]))
+            return 505;
+        return 400;
+    }
+    int format;
+    int status = target(r, t, &format);
+
+    unsigned fields = 0, hosts = 0;
+    bool accept = false, close = false;
+    span tags[CF_HTTP_REQ_FIELDS];
+    unsigned ntags = 0;
+    while (next_line(p, hl, &at, &line)) {
+        if (++fields > CF_HTTP_REQ_FIELDS)
+            return 431;
+        if (!field(line, &name, &value))
+            return 400;
+        if (ieq(name, "host"))
+            hosts++;
+        else if (ieq(name, "content-length") && !eq(value, "0"))
+            return 400; // requests have no body
+        else if (ieq(name, "transfer-encoding"))
+            return 400;
+        else if (ieq(name, "accept"))
+            accept |= has_elem(value, "application/vnd.ipld.raw");
+        else if (ieq(name, "connection"))
+            close |= has_elem(value, "close");
+        else if (ieq(name, "cache-control"))
+            r->only_if_cached |= has_elem(value, "only-if-cached");
+        else if (ieq(name, "if-none-match"))
+            tags[ntags++] = value;
+    }
+    // RFC 9112 3.2: exactly one Host in HTTP/1.1, at most one before.
+    if (hosts > 1 || (v11 && !hosts))
+        return 400;
+    if (!r->head && !eq(method, "GET"))
+        return 405;
+    if (status != 200)
+        return status;
+    if (format < 0)
+        return 400;
+    if (!format && !accept)
+        return 406;
+    r->keep = v11 && !close;
+    char etag[CF_CID_STR_MAX + 8] = "\"bafkqaaa.raw\"";
+    if (!r->probe) {
+        char text[CF_CID_STR_MAX];
+        cf_cid_format(&r->cid, text);
+        strcpy(etag, "\"");
+        strcat(etag, text);
+        strcat(etag, ".raw\"");
+    }
+    for (unsigned i = 0; i < ntags; i++) {
+        size_t e_at = 0;
+        span e;
+        while (next_elem(tags[i], &e_at, &e)) {
+            if (e.len > 2 && !memcmp(e.p, "W/", 2))
+                e = (span){e.p + 2, e.len - 2};
+            if (eq(e, "*") || eq(e, etag))
+                r->not_modified = true;
+        }
+    }
+    *used = hl;
+    return 200;
+}
+
+static int bad(cf_http_resp *r, const char *why)
+{
+    r->why = why;
+    return CF_E_HTTP;
+}
+
+int cf_http_response(cf_http_resp *r, const char *p, size_t len, size_t *used)
+{
+    memset(r, 0, sizeof *r);
+    *used = 0;
+    size_t hl = head_len(p, len);
+    if (!hl)
+        return len < CF_HTTP_HEAD_MAX ? CF_OK
+                                      : bad(r, "response head over 8192 bytes");
+    size_t at = 0;
+    span line, name, value;
+    // HTTP-version SP 3DIGIT SP [reason]; the space is optional when the
+    // reason is empty, as some servers send it.
+    if (!next_line(p, hl, &at, &line) || line.len < 12 ||
+        (memcmp(line.p, "HTTP/1.1 ", 9) && memcmp(line.p, "HTTP/1.0 ", 9)) ||
+        !digit(line.p[9]) || !digit(line.p[10]) || !digit(line.p[11]) ||
+        (line.len > 12 && line.p[12] != ' '))
+        return bad(r, "malformed status line");
+    for (size_t i = 12; i < line.len; i++) {
+        unsigned char c = (unsigned char)line.p[i];
+        if (c != '\t' && (c < 0x20 || c == 0x7f))
+            return bad(r, "malformed status line");
+    }
+    r->status = (unsigned)(line.p[9] - '0') * 100 +
+                (unsigned)(line.p[10] - '0') * 10 + (unsigned)(line.p[11] - '0');
+    r->keep = line.p[7] == '1';
+    unsigned fields = 0, types = 0;
+    while (next_line(p, hl, &at, &line)) {
+        if (++fields > CF_HTTP_RESP_FIELDS)
+            return bad(r, "too many header fields");
+        if (!field(line, &name, &value))
+            return bad(r, "malformed header field");
+        if (ieq(name, "content-length")) {
+            // 1 to 19 digits: no sign, no list, no overflow of 64 bits.
+            if (!value.len || value.len > 19)
+                return bad(r, "bad Content-Length");
+            uint64_t n = 0;
+            for (size_t i = 0; i < value.len; i++) {
+                if (!digit(value.p[i]))
+                    return bad(r, "bad Content-Length");
+                n = n * 10 + (uint64_t)(value.p[i] - '0');
+            }
+            if (r->has_length && n != r->length)
+                return bad(r, "conflicting Content-Length");
+            r->has_length = true;
+            r->length = n;
+        } else if (ieq(name, "transfer-encoding")) {
+            r->coded = true;
+        } else if (ieq(name, "content-type")) {
+            const char *semi = memchr(value.p, ';', value.len);
+            span type = trim(value.p, semi ? (size_t)(semi - value.p)
+                                           : value.len);
+            r->raw = ++types == 1 && ieq(type, "application/vnd.ipld.raw");
+        } else if (ieq(name, "connection") && has_elem(value, "close")) {
+            r->keep = false;
+        }
+    }
+    *used = hl;
+    return CF_OK;
+}

@@ -8,9 +8,9 @@ LDLIBS_Windows_NT = -static
 LDLIBS ?= $(LDLIBS_$(OS))
 CFLAGS = -O2 $(STD) -Wall -Wextra -Wpedantic $(WERROR) -D_FILE_OFFSET_BITS=64 $(CPPFLAGS)
 
-SRC = cid.c sha256.c dagpb.c import.c store.c dag.c os_win.c
-HDR = cid.h sha256.h dagpb.h import.h store.h dag.h os.h
-TESTS = test_cid test_dagpb test_import test_depth test_store test_fuzz
+SRC = cid.c sha256.c dagpb.c import.c store.c dag.c http.c os_win.c
+HDR = cid.h sha256.h dagpb.h import.h store.h dag.h http.h os.h
+TESTS = test_cid test_dagpb test_import test_depth test_store test_fuzz test_http
 
 cidforge: cidforge.c $(SRC) $(HDR)
 	$(CC) $(CFLAGS) -o $@ cidforge.c $(SRC) $(LDLIBS)
@@ -37,6 +37,9 @@ test_store: test_store.c testdir.h $(SRC) $(HDR)
 test_fuzz: test_fuzz.c testdir.h $(SRC) $(HDR)
 	$(CC) $(CFLAGS) -o $@ test_fuzz.c $(SRC) $(LDLIBS)
 
+test_http: test_http.c $(SRC) $(HDR)
+	$(CC) $(CFLAGS) -o $@ test_http.c $(SRC) $(LDLIBS)
+
 .PHONY: test clean
 test: cidforge gen $(TESTS)
 	./test_cid
@@ -45,6 +48,7 @@ test: cidforge gen $(TESTS)
 	./test_depth
 	./test_store
 	./test_fuzz
+	./test_http
 	sh ./test_cli.sh
 
 clean:
