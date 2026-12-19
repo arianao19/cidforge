@@ -29,7 +29,9 @@ make test CC="cc -fsanitize=address,undefined -fno-sanitize-recover=all -g"
 make test CC="cc -m32"
 ```
 
-Windows: mingw-w64 (UCRT64) from an MSYS2 shell, `make test CC=gcc`. The
+Windows: mingw-w64 (UCRT64) from an MSYS2 shell, `make test CC=gcc`.
+`fetch` wants Windows 10 version 2004 or later: before it, `WSAPoll` does
+not report a refused connect, which then shows as a timeout. The
 `.exe` is linked statically and needs only system DLLs.
 
 ## Usage
@@ -74,7 +76,9 @@ cidforge: verify: 812 blocks, all intact
   are asked in the order given; each block is stored only if it hashes to
   its CID. Blocks already present are not fetched again, so an interrupted
   fetch resumes where it stopped. `--timeout` (1 to 3600 s, default 30)
-  bounds the connect and each whole response. Each peer failure is printed
+  bounds the connect and, separately, each whole response; a retry on a
+  new connection gets its own. Name resolution is not bounded by it
+  (`getaddrinfo` blocks): give a numeric address for a hard bound. Each peer failure is printed
   to stderr as `PEER: CID: REASON`.
 
 ```sh
@@ -139,7 +143,8 @@ The wire format is the raw block response of the
 over plain HTTP/1.1 on TCP:
 
 - request: `GET` or `HEAD /ipfs/{cid}`, with `?format=raw` or
-  `Accept: application/vnd.ipld.raw`; `format` wins when both are present.
+  `Accept: application/vnd.ipld.raw` (with a quality above 0); `format`
+  wins when both are present.
   `/ipfs/bafkqaaa` is the probe and answers 200 with an empty body.
 - response 200: the block bytes, with `Content-Type: application/vnd.ipld.raw`,
   `Content-Length`, `Cache-Control: public, max-age=29030400, immutable`,
@@ -148,7 +153,7 @@ over plain HTTP/1.1 on TCP:
 - other answers: 304 for a matching `If-None-Match`; 404 for a block not
   in the store, or 412 with `Cache-Control: only-if-cached`; 400 for a bad
   CID, a path below the CID, another `format`, a request body, a missing
-  Host, or a malformed request; 404 for any other path; 405 for any other
+  Host in HTTP/1.1, a Host that is not an authority, or a malformed request; 404 for any other path; 405 for any other
   method; 406 without `format=raw` or the raw `Accept`; 414 and 431 past
   the size limits; 505 for HTTP other than 1.0 and 1.1; 500 if the store's
   copy fails its hash (it is never sent).
@@ -156,12 +161,14 @@ over plain HTTP/1.1 on TCP:
   deserialized responses, chunked transfer coding, HTTP/2, TLS.
 
 `fetch` sends `GET /ipfs/{cid}?format=raw` with the raw `Accept` and keeps
-one connection per peer open. It refuses an answer other than 200 or 404, a
+one connection per peer open. It refuses an answer other than 200 or 404 (a 404 is taken as
+not found whatever its body), a status outside 100 to 599, in a 200 a
 `Transfer-Encoding`, a missing or malformed `Content-Length`, a length over
 2 MiB, a `Content-Type` other than `application/vnd.ipld.raw`, a short body,
 and bytes that do not hash to the CID. A peer that sent a wrong block or
 broke the protocol is not asked again in that run; one that failed on the
-network is skipped after three failures in a row.
+network is skipped after three failures in a row (a 200 or a 404 ends
+the run).
 
 Security: the server is plaintext and unauthenticated. Anyone who can
 reach it can read every block in the store and learn which CIDs it holds;

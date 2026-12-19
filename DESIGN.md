@@ -190,8 +190,9 @@ else (README.md lists the statuses and headers):
 - Responses are framed by `Content-Length` only; `fetch` refuses chunked
   coding. A gateway answering raw blocks knows their length; Kubo sends it.
 - `fetch` asks for one block at a time and reads exactly `Content-Length`
-  bytes into a buffer of `CF_BLOCK_MAX`. Bytes after the body, before the
-  next request, are a protocol error.
+  bytes into a buffer of `CF_BLOCK_MAX`. Bytes that arrive with the head
+  beyond `Content-Length` are a protocol error; bytes that arrive later
+  are read as the start of the next response, which then fails to parse.
 
 ### Server
 
@@ -199,7 +200,14 @@ One thread, one `poll` over the listening socket and up to 64 connections,
 all nonblocking. Each connection holds an 8 KiB request buffer, a response
 head and the block being sent (at most 2 MiB): about 9 KiB plus the block,
 so 64 connections stay under 150 MiB in the worst case. At 64 the listener
-is not polled, and new connections wait in the kernel's backlog.
+is not polled, and new connections wait in the kernel's backlog. When
+`accept` runs out of descriptors the listener rests for 100 ms, as the
+pending connection would keep it readable and the loop would spin.
+
+Deadlines are taken from the clock when progress happens, not once per
+`poll`: a response gets the full 10 s from when it is ready, and a
+connection whose deadline passed while others in the same batch were
+served is dropped before it is served.
 
 A connection reads a request only while no response is being sent, so a
 client that pipelines gets its answers in order and cannot make the server
@@ -218,8 +226,10 @@ that fails is answered with 500 and named on stderr, never sent.
 
 `fetch` keeps one connection per peer, opened on demand. A request on a
 kept connection that fails before any response byte is retried once on a
-new connection: the peer may have closed it while idle. Connect, and each
-whole response, must finish within `--timeout`.
+new connection: the peer may have closed it while idle. The connect, and then
+each whole response, must each finish within `--timeout`; the clock is
+read before every socket call, so a peer that always has a little data
+ready cannot stretch a response. Name resolution is outside the timeout.
 
 | Peer event | Result |
 |---|---|
@@ -233,7 +243,8 @@ whole response, must finish within `--timeout`.
 A fetched block passes the same checks as one read from disk: the store
 hashes it on put and again on read, and the DAG reader checks each node's
 sizes before going below it. A peer can therefore make `fetch` fail, or
-waste up to three timeouts, but cannot make it store or yield a
+waste up to three timeouts in a row (more if they alternate with good
+blocks), but cannot make it store or yield a
 wrong byte. What it can still do: answer each request just inside the
 timeout, which slows `fetch` without failing it, or refuse blocks it has.
 
