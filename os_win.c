@@ -18,6 +18,10 @@
 
 enum { WPATH = 4096 };
 
+#ifndef WSA_FLAG_NO_HANDLE_INHERIT
+#define WSA_FLAG_NO_HANDLE_INHERIT 0x80
+#endif
+
 static int fail_errno(int error)
 {
     errno = error;
@@ -98,6 +102,97 @@ static int fd_of(HANDLE handle)
         return fail_errno(EMFILE);
     }
     return (int)value;
+}
+
+static int wsa_errno(int error)
+{
+    switch (error) {
+    case WSAEWOULDBLOCK:
+        return EAGAIN;
+    case WSAEINTR:
+        return EINTR;
+    case WSAEINPROGRESS:
+        return EINPROGRESS;
+    case WSAEALREADY:
+        return EALREADY;
+    case WSAENOTCONN:
+        return ENOTCONN;
+    case WSAEISCONN:
+        return EISCONN;
+    case WSAECONNREFUSED:
+        return ECONNREFUSED;
+    case WSAECONNRESET:
+        return ECONNRESET;
+    case WSAECONNABORTED:
+        return ECONNABORTED;
+    case WSAESHUTDOWN:
+        return EPIPE;
+    case WSAEADDRINUSE:
+        return EADDRINUSE;
+    case WSAEADDRNOTAVAIL:
+        return EADDRNOTAVAIL;
+    case WSAEAFNOSUPPORT:
+    case WSAEPFNOSUPPORT:
+        return EAFNOSUPPORT;
+    case WSAENOTSOCK:
+        return ENOTSOCK;
+    case WSAENOBUFS:
+        return ENOBUFS;
+    case WSAEMFILE:
+        return EMFILE;
+    case WSAEACCES:
+        return EACCES;
+    case WSAENETUNREACH:
+    case WSAENETDOWN:
+        return ENETUNREACH;
+    case WSAEHOSTUNREACH:
+        return EHOSTUNREACH;
+    case WSAETIMEDOUT:
+        return ETIMEDOUT;
+    case WSAEINVAL:
+    case WSAEFAULT:
+        return EINVAL;
+    default:
+        return EIO;
+    }
+}
+
+static int fail_wsa(void)
+{
+    return fail_errno(wsa_errno(WSAGetLastError()));
+}
+
+// Sockets and file handles share one number space; this tells them apart
+// for close and fcntl.
+enum { SOCKETS_MAX = 256 };
+static SOCKET sockets[SOCKETS_MAX];
+static unsigned socket_count;
+
+static bool is_socket(int fd)
+{
+    for (unsigned i = 0; i < socket_count; i++)
+        if (sockets[i] == (SOCKET)(intptr_t)fd)
+            return true;
+    return false;
+}
+
+static int socket_add(SOCKET s)
+{
+    if (s > (SOCKET)INT_MAX || socket_count == SOCKETS_MAX) {
+        closesocket(s);
+        return fail_errno(EMFILE);
+    }
+    sockets[socket_count++] = s;
+    return (int)s;
+}
+
+static void socket_remove(int fd)
+{
+    for (unsigned i = 0; i < socket_count; i++)
+        if (sockets[i] == (SOCKET)(intptr_t)fd) {
+            sockets[i] = sockets[--socket_count];
+            return;
+        }
 }
 
 // UTF-8 to UTF-16. Long paths get the \\?\ prefix, which also needs a full
@@ -249,6 +344,10 @@ int os_open(const char *path, int flags, ...)
 
 int os_close(int fd)
 {
+    if (is_socket(fd)) {
+        socket_remove(fd);
+        return closesocket((SOCKET)(intptr_t)fd) == 0 ? 0 : fail_wsa();
+    }
     return CloseHandle(handle_of(fd)) ? 0 : fail_errno(EBADF);
 }
 
@@ -287,10 +386,23 @@ int os_fsync(int fd)
 
 int os_fcntl(int fd, int cmd, ...)
 {
-    if (cmd != F_SETLK)
-        return fail_errno(EINVAL);
     va_list args;
     va_start(args, cmd);
+    if (cmd == F_GETFL || cmd == F_SETFL) {
+        // Only O_NONBLOCK on sockets; F_GETFL reports nothing set.
+        u_long on = cmd == F_SETFL && (va_arg(args, int) & O_NONBLOCK) != 0;
+        va_end(args);
+        if (cmd == F_GETFL)
+            return 0;
+        if (!is_socket(fd))
+            return fail_errno(EINVAL);
+        return ioctlsocket((SOCKET)(intptr_t)fd, FIONBIO, &on) == 0 ? 0
+                                                                    : fail_wsa();
+    }
+    if (cmd != F_SETLK) {
+        va_end(args);
+        return fail_errno(EINVAL);
+    }
     const struct flock *lock = va_arg(args, const struct flock *);
     va_end(args);
     OVERLAPPED at;
@@ -501,6 +613,132 @@ void os_main_init(int *argc, char ***argv)
     LocalFree(wide);
     *argc = count;
     *argv = list;
+}
+
+static bool wsa_ready(void)
+{
+    static bool ready;
+    WSADATA data;
+    if (!ready && WSAStartup(MAKEWORD(2, 2), &data) != 0) {
+        errno = ENETDOWN;
+        return false;
+    }
+    ready = true;
+    return true;
+}
+
+int os_socket(int family, int type, int protocol)
+{
+    if (!wsa_ready())
+        return -1;
+    SOCKET s = WSASocketW(family, type, protocol, NULL, 0,
+                          WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+    return s == INVALID_SOCKET ? fail_wsa() : socket_add(s);
+}
+
+int os_bind(int fd, const struct sockaddr *addr, socklen_t len)
+{
+    return bind((SOCKET)(intptr_t)fd, addr, len) == 0 ? 0 : fail_wsa();
+}
+
+int os_listen(int fd, int backlog)
+{
+    return listen((SOCKET)(intptr_t)fd, backlog) == 0 ? 0 : fail_wsa();
+}
+
+int os_accept(int fd, struct sockaddr *addr, socklen_t *len)
+{
+    SOCKET s = accept((SOCKET)(intptr_t)fd, addr, len);
+    return s == INVALID_SOCKET ? fail_wsa() : socket_add(s);
+}
+
+// A nonblocking connect in progress is WSAEWOULDBLOCK on Windows.
+int os_connect(int fd, const struct sockaddr *addr, socklen_t len)
+{
+    if (connect((SOCKET)(intptr_t)fd, addr, len) == 0)
+        return 0;
+    int error = WSAGetLastError();
+    return fail_errno(error == WSAEWOULDBLOCK ? EINPROGRESS : wsa_errno(error));
+}
+
+ssize_t os_send(int fd, const void *buf, size_t len, int flags)
+{
+    int n = send((SOCKET)(intptr_t)fd, buf, len > INT_MAX ? INT_MAX : (int)len,
+                 flags);
+    return n == SOCKET_ERROR ? fail_wsa() : n;
+}
+
+ssize_t os_recv(int fd, void *buf, size_t len, int flags)
+{
+    int n = recv((SOCKET)(intptr_t)fd, buf, len > INT_MAX ? INT_MAX : (int)len,
+                 flags);
+    return n == SOCKET_ERROR ? fail_wsa() : n;
+}
+
+int os_setsockopt(int fd, int level, int name, const void *value,
+                  socklen_t len)
+{
+    // Windows rebinds a port held only by TIME_WAIT without it, and there
+    // SO_REUSEADDR would let a second socket take a port in use.
+    if (level == SOL_SOCKET && name == SO_REUSEADDR)
+        return 0;
+    return setsockopt((SOCKET)(intptr_t)fd, level, name, value, len) == 0
+               ? 0
+               : fail_wsa();
+}
+
+// SO_ERROR holds a WSA code; callers compare it with errno values.
+int os_getsockopt(int fd, int level, int name, void *value, socklen_t *len)
+{
+    if (getsockopt((SOCKET)(intptr_t)fd, level, name, value, len) != 0)
+        return fail_wsa();
+    if (level == SOL_SOCKET && name == SO_ERROR && *len == sizeof(int) &&
+        *(int *)value)
+        *(int *)value = wsa_errno(*(int *)value);
+    return 0;
+}
+
+int os_getsockname(int fd, struct sockaddr *addr, socklen_t *len)
+{
+    return getsockname((SOCKET)(intptr_t)fd, addr, len) == 0 ? 0 : fail_wsa();
+}
+
+int os_shutdown(int fd, int how)
+{
+    return shutdown((SOCKET)(intptr_t)fd, how) == 0 ? 0 : fail_wsa();
+}
+
+int os_getaddrinfo(const char *host, const char *service,
+                   const struct addrinfo *hints, struct addrinfo **out)
+{
+    if (!wsa_ready())
+        return EAI_FAIL;
+    return getaddrinfo(host, service, hints, out);
+}
+
+// WSAPoll rejects POLLRDBAND and POLLPRI on some providers: ask for the
+// normal-data events only (POLLIN covers POLLRDNORM in revents).
+int os_poll(struct pollfd *fds, nfds_t count, int timeout)
+{
+    enum { STACK = 128 };
+    short saved[STACK];
+    if (count > STACK)
+        return fail_errno(EINVAL);
+    if (!count) {
+        if (timeout > 0)
+            Sleep((DWORD)timeout);
+        return 0;
+    }
+    for (nfds_t i = 0; i < count; i++) {
+        saved[i] = fds[i].events;
+        fds[i].events = (short)((saved[i] & POLLIN ? POLLRDNORM : 0) |
+                                (saved[i] & POLLOUT ? POLLWRNORM : 0));
+    }
+    int ready = WSAPoll(fds, count, timeout);
+    int error = WSAGetLastError();
+    for (nfds_t i = 0; i < count; i++)
+        fds[i].events = saved[i];
+    return ready == SOCKET_ERROR ? fail_errno(wsa_errno(error)) : ready;
 }
 
 #else

@@ -18,6 +18,10 @@ typedef struct {
     // stop at the first.
     cf_report_fn report;
     void *report_ctx;
+    // Set to fill a block that is missing or fails its hash before it is
+    // read (cf_fetch_block); unset to read the store only.
+    int (*fetch)(void *ctx, const cf_cid *cid);
+    void *fetch_ctx;
     // Filled in by the walk.
     cf_cid bad;      // the block of the first error
     int first_err;

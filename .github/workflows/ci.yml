@@ -70,7 +70,7 @@ jobs:
       - name: system DLLs only
         run: |
           objdump -p cidforge.exe | sed -n 's/^\tDLL Name: //p' | sort -u | tee dlls.txt
-          ! grep -viE '^(kernel32|shell32|api-ms-win-[a-z0-9-]+)\.dll$' dlls.txt
+          ! grep -viE '^(kernel32|shell32|ws2_32|api-ms-win-[a-z0-9-]+)\.dll$' dlls.txt
       - name: keep the program
         if: matrix.mode == 'c11'
         uses: actions/upload-artifact@v6

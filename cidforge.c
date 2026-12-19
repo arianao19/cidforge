@@ -2,6 +2,7 @@
 #include "dag.h"
 #include "dagpb.h"
 #include "import.h"
+#include "net.h"
 #include "store.h"
 
 #include <errno.h>
@@ -32,6 +33,9 @@ static const char usage_text[] =
     "  block get CID                 write one block to stdout\n"
     "  block put [--codec raw|dag-pb] FILE|-\n"
     "                                store one block, print its CID\n"
+    "  serve [--listen HOST:PORT]    serve blocks over HTTP (127.0.0.1:8080)\n"
+    "  fetch [--timeout S] --peer HOST:PORT [--peer HOST:PORT]... CID\n"
+    "                                copy a file's missing blocks from peers\n"
     "The store is --store DIR, else $CIDFORGE_STORE.\n";
 
 static const char *command = "cidforge";
@@ -374,6 +378,108 @@ static int cmd_block(int argc, char **argv)
     return print_cid(&cid);
 }
 
+static int cmd_serve(int argc, char **argv)
+{
+    const char *addr = "127.0.0.1:8080";
+    if (argc == 2 && !strcmp(argv[0], "--listen")) {
+        addr = argv[1];
+        argc -= 2;
+    }
+    if (argc || !cf_net_addr_valid(addr))
+        return usage("serve: want [--listen HOST:PORT]");
+    int code = open_store(false);
+    if (code)
+        return code;
+    cf_net_init();
+    unsigned port;
+    const char *why;
+    int fd = cf_net_listen(addr, &port, &why);
+    if (fd < 0) {
+        fprintf(stderr, "cidforge: serve: %s: %s\n", addr, why);
+        return EXIT_ERROR;
+    }
+    fprintf(stderr, "cidforge: serve: listening on %.*s:%u\n",
+            (int)(strrchr(addr, ':') - addr), addr, port);
+    return fail("poll", cf_serve(&store, fd));
+}
+
+static void peer_failed(void *ctx, const cf_peer *peer, const cf_cid *cid,
+                        const char *why)
+{
+    char name[CF_CID_STR_MAX];
+    (void)ctx;
+    cf_cid_format(cid, name);
+    fprintf(stderr, "cidforge: fetch: %s: %s: %s\n", peer->addr, name, why);
+}
+
+static int cmd_fetch(int argc, char **argv)
+{
+    enum { PEERS_MAX = 16 };
+    static cf_peer peers[PEERS_MAX];
+    static uint8_t buf[CF_BLOCK_MAX];
+    size_t npeers = 0;
+    unsigned long timeout = 30;
+    while (argc > 2 && argv[0][0] == '-') {
+        if (!strcmp(argv[0], "--peer")) {
+            if (npeers == PEERS_MAX)
+                return usage("fetch: at most 16 peers");
+            if (!cf_net_addr_valid(argv[1]))
+                return usage("--peer: want HOST:PORT");
+            peers[npeers].addr = argv[1];
+            peers[npeers++].fd = -1;
+        } else if (!strcmp(argv[0], "--timeout")) {
+            char *end;
+            errno = 0;
+            timeout = strtoul(argv[1], &end, 10);
+            if (errno || *end || argv[1][0] < '1' || argv[1][0] > '9' ||
+                timeout > 3600)
+                return usage("--timeout: want 1 to 3600 seconds");
+        } else {
+            break;
+        }
+        argc -= 2;
+        argv += 2;
+    }
+    if (argc != 1 || !npeers)
+        return usage("fetch: want --peer HOST:PORT and one CID");
+    cf_cid cid;
+    int code = parse_cid(argv[0], &cid);
+    if (!code)
+        code = open_store(true);
+    if (code)
+        return code;
+    cf_net_init();
+    cf_fetch f;
+    memset(&f, 0, sizeof f);
+    f.store = &store;
+    f.peers = peers;
+    f.npeers = npeers;
+    f.timeout_ms = (int)timeout * 1000;
+    f.report = peer_failed;
+    f.buf = buf;
+    cf_walk w;
+    memset(&w, 0, sizeof w);
+    w.store = &store;
+    w.fetch = cf_fetch_block;
+    w.fetch_ctx = &f;
+    uint64_t start = cf_now_ms(), size;
+    int err = cf_walk_file(&w, &cid, &size);
+    for (size_t i = 0; i < npeers; i++)
+        cf_net_close(peers[i].fd);
+    if (err) {
+        char name[CF_CID_STR_MAX];
+        cf_cid_format(&w.bad, name);
+        return fail(name, err);
+    }
+    fprintf(stderr,
+            "cidforge: fetch: %llu blocks, %llu fetched (%llu bytes) in "
+            "%llu ms\n",
+            (unsigned long long)w.blocks, (unsigned long long)f.fetched,
+            (unsigned long long)f.bytes,
+            (unsigned long long)(cf_now_ms() - start));
+    return EXIT_OK;
+}
+
 int main(int argc, char **argv)
 {
 #ifdef _WIN32
@@ -399,6 +505,8 @@ int main(int argc, char **argv)
         : !strcmp(command, "cat")    ? cmd_cat
         : !strcmp(command, "verify") ? cmd_verify
         : !strcmp(command, "block")  ? cmd_block
+        : !strcmp(command, "serve")  ? cmd_serve
+        : !strcmp(command, "fetch")  ? cmd_fetch
                                      : NULL;
     if (!run)
         return usage("unknown command");

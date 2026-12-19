@@ -4,16 +4,20 @@ WERROR ?=
 STD ?= -std=c11
 # Windows (mingw-w64): -static so cidforge.exe needs no DLL beyond the
 # system ones. BSD make expands the nested name too.
-LDLIBS_Windows_NT = -static
+LDLIBS_Windows_NT = -static -lws2_32
 LDLIBS ?= $(LDLIBS_$(OS))
 CFLAGS = -O2 $(STD) -Wall -Wextra -Wpedantic $(WERROR) -D_FILE_OFFSET_BITS=64 $(CPPFLAGS)
 
-SRC = cid.c sha256.c dagpb.c import.c store.c dag.c http.c os_win.c
-HDR = cid.h sha256.h dagpb.h import.h store.h dag.h http.h os.h
+SRC = cid.c sha256.c dagpb.c import.c store.c dag.c http.c net.c os_win.c
+HDR = cid.h sha256.h dagpb.h import.h store.h dag.h http.h net.h os.h
 TESTS = test_cid test_dagpb test_import test_depth test_store test_fuzz test_http
 
 cidforge: cidforge.c $(SRC) $(HDR)
 	$(CC) $(CFLAGS) -o $@ cidforge.c $(SRC) $(LDLIBS)
+
+# A peer that lies, for test_cli.sh.
+test_peer: test_peer.c $(SRC) $(HDR)
+	$(CC) $(CFLAGS) -o $@ test_peer.c $(SRC) $(LDLIBS)
 
 gen: gen.c testgen.h
 	$(CC) $(CFLAGS) -o $@ gen.c $(LDLIBS)
@@ -41,7 +45,7 @@ test_http: test_http.c $(SRC) $(HDR)
 	$(CC) $(CFLAGS) -o $@ test_http.c $(SRC) $(LDLIBS)
 
 .PHONY: test clean
-test: cidforge gen $(TESTS)
+test: cidforge gen test_peer $(TESTS)
 	./test_cid
 	./test_dagpb
 	./test_import
@@ -52,6 +56,6 @@ test: cidforge gen $(TESTS)
 	sh ./test_cli.sh
 
 clean:
-	rm -f cidforge gen $(TESTS)
+	rm -f cidforge gen test_peer $(TESTS)
 	rm -f *.exe
 	rm -rf *.dSYM

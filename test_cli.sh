@@ -4,7 +4,12 @@
 set -eu
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/cidforge-cli.XXXXXX")
+pids=
 cleanup() {
+    for pid in $pids; do
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    done
     chmod -R u+w "$work" 2>/dev/null || true
     rm -rf "$work"
 }
@@ -35,10 +40,10 @@ rc() {
     fi
 }
 
-# The file of a block in the store.
+# block_file CID [STORE]: the file of a block in the store.
 block_file() {
     shard=$(printf '%s' "$1" | tail -c 3 | head -c 2)
-    echo "$store/blocks/$shard/$1"
+    echo "${2:-$store}/blocks/$shard/$1"
 }
 
 empty=bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku
@@ -209,6 +214,154 @@ if ! $windows && [ -w /dev/full ]; then
     rm "$store/blocks/stray"
 else
     echo "test_cli.sh: no /dev/full: output error checks skipped"
+fi
+
+# serve and fetch over loopback.
+# start NAME CMD...: CMD in the background, stderr in $work/NAME.err; sets
+# port to the one it listens on (it asks for port 0).
+start() {
+    name=$1
+    shift
+    "$@" 2>"$work/$name.err" &
+    pids="$pids $!"
+    i=0
+    port=
+    while test -z "$port"; do
+        port=$(sed -n 's/.*listening on 127\.0\.0\.1:\([0-9][0-9]*\).*/\1/p' \
+            "$work/$name.err")
+        i=$((i + 1))
+        if test "$i" -gt 100; then
+            echo "$name did not start" >&2
+            cat "$work/$name.err" >&2
+            exit 1
+        fi
+        test -n "$port" || sleep 0.1
+    done
+}
+fetched=$work/fetched
+get() {
+    ./cidforge --store "$fetched" fetch "$@"
+}
+
+rc 2 cf serve --listen nowhere
+rc 2 cf serve --listen 127.0.0.1:65536
+rc 2 cf serve --listen ::1:80
+rc 2 cf fetch "$two"
+rc 2 cf fetch --peer nowhere "$two"
+rc 2 cf fetch --peer 127.0.0.1:1 --timeout 0 "$two"
+rc 2 cf fetch --peer 127.0.0.1:1 not-a-cid
+rc 1 ./cidforge --store "$work/no-store" serve --listen 127.0.0.1:0
+grep -q 'no store at' "$work/err"
+
+./gen 2 50000000 >"$work/fifty"
+fifty=bafybeigsmk7xvouicp7p552d53lbv43azvj4oazewc4rhy6mtgma7vhxka
+test "$(cf add "$work/fifty")" = "$fifty"
+start serve ./cidforge --store "$store" serve --listen 127.0.0.1:0
+honest=127.0.0.1:$port
+rc 1 cf serve --listen "$honest" # the port is taken
+
+# Every file, from 0 bytes to a 50 MB DAG of two levels, byte for byte.
+for f in empty one leaf two big fifty; do
+    eval "cid=\$$f"
+    rc 0 get --peer "$honest" "$cid"
+    get --peer "$honest" "$cid" 2>"$work/err" # all present: nothing fetched
+    grep -q ' 0 fetched' "$work/err"
+    ./cidforge --store "$fetched" cat "$cid" | cmp - "$work/$f"
+done
+grep -q '^cidforge: fetch: 194 blocks, 0 fetched' "$work/err"
+# A CIDv0 root, and a block the server does not have.
+rc 0 get --peer "$honest" QmVkrjoC6GKcyTTjtnVsCshp8VF9KHHzW71RtwVD2E3sxt
+rc 4 get --peer "$honest" bafkreidwyr2qhgawv3feo3jpzc7ryriknqkjfmvegclzrc6lgbi6c5dtha
+grep -q "$honest: .*: 404 Not Found" "$work/err"
+# Resume: only what is missing or damaged is fetched again.
+rm "$(block_file "$leaf" "$fetched")"
+printf 'X' >"$(block_file "$one" "$fetched")"
+rc 0 get --peer "$honest" "$two"
+grep -q ' 1 fetched (262144 bytes)' "$work/err"
+rc 0 get --peer "$honest" "$one"
+grep -q ' 1 fetched (1 bytes)' "$work/err"
+rc 0 ./cidforge --store "$fetched" verify
+# A peer that is down is skipped.
+rm -rf "$fetched"
+rc 0 get --timeout 5 --peer 127.0.0.1:1 --peer "$honest" "$two"
+grep -q '127.0.0.1:1: .*: connect: ' "$work/err"
+
+# Peers that lie, each before an honest one, then alone.
+start lie_wrong ./test_peer wrong
+wrong=$port
+start lie_type ./test_peer type
+type=$port
+start lie_big ./test_peer big
+big_peer=$port
+start lie_length ./test_peer length
+length=$port
+start lie_chunked ./test_peer chunked
+chunked=$port
+start lie_drop ./test_peer drop
+drop=$port
+start lie_slow ./test_peer slow
+slow=$port
+start lie_missing ./test_peer missing
+missing=$port
+liar() {
+    mode=$1 alone=$2 why=$3
+    eval "liar_port=\$$mode"
+    rm -rf "$fetched"
+    rc 0 get --timeout 1 --peer "127.0.0.1:$liar_port" --peer "$honest" "$two"
+    grep -q "127.0.0.1:$liar_port: .*: $why" "$work/err"
+    ./cidforge --store "$fetched" cat "$two" | cmp - "$work/two"
+    rm -rf "$fetched"
+    rc "$alone" get --timeout 1 --peer "127.0.0.1:$liar_port" "$two"
+    test ! -e "$(block_file "$two" "$fetched")"
+}
+liar wrong 3 'bytes do not hash to the CID'
+liar type 1 'Content-Type is not application/vnd.ipld.raw'
+liar big_peer 1 'Content-Length 2097153 is over 2097152'
+liar length 1 'bad Content-Length'
+liar chunked 1 'Transfer-Encoding is not supported'
+liar drop 1 'connection closed after 10 of 1000 body bytes'
+liar slow 1 'timed out'
+liar missing 4 '404 Not Found'
+# A liar is asked once; the honest peer serves the rest.
+rm -rf "$fetched"
+rc 0 get --peer "127.0.0.1:$wrong" --peer "$honest" "$fifty"
+test "$(grep -c "127.0.0.1:$wrong" "$work/err")" -eq 1
+./cidforge --store "$fetched" cat "$fifty" | cmp - "$work/fifty"
+
+# What curl sees, where there is curl.
+if command -v curl >/dev/null 2>&1; then
+    u=http://$honest/ipfs
+    code() {
+        curl -s -o /dev/null -w '%{http_code}' "$@"
+    }
+    curl -sS -D "$work/h" -o "$work/body" "$u/$leaf?format=raw"
+    cmp "$work/body" "$work/leaf"
+    for h in 'content-type: application/vnd.ipld.raw' \
+        'content-length: 262144' \
+        'x-content-type-options: nosniff' \
+        'cache-control: public, max-age=29030400, immutable' \
+        "etag: \"$leaf.raw\"" \
+        "content-disposition: attachment; filename=\"$leaf.bin\"" \
+        'vary: accept'; do
+        tr -d '\r' <"$work/h" | grep -qix "$h"
+    done
+    test "$(code -H 'Accept: application/vnd.ipld.raw' "$u/$leaf")" = 200
+    test "$(code -I "$u/$leaf?format=raw")" = 200
+    curl -sS -I -o /dev/null -D "$work/h" "$u/$leaf?format=raw"
+    tr -d '\r' <"$work/h" | grep -qix 'content-length: 262144'
+    test "$(code -H "If-None-Match: \"$leaf.raw\"" "$u/$leaf?format=raw")" = 304
+    test "$(code "$u/bafkqaaa?format=raw")" = 200
+    test "$(code "$u/bafkreidwyr2qhgawv3feo3jpzc7ryriknqkjfmvegclzrc6lgbi6c5dtha?format=raw")" = 404
+    test "$(code -H 'Cache-Control: only-if-cached' "$u/bafkreidwyr2qhgawv3feo3jpzc7ryriknqkjfmvegclzrc6lgbi6c5dtha?format=raw")" = 412
+    test "$(code "$u/$leaf")" = 406
+    test "$(code "$u/$leaf?format=car")" = 400
+    test "$(code "$u/nonsense?format=raw")" = 400
+    test "$(code "$u/$two/x?format=raw")" = 400
+    test "$(code "http://$honest/")" = 404
+    test "$(code -X POST "$u/$leaf?format=raw")" = 405
+    test "$(code -H "X-Big: $(head -c 9000 "$work/big" | od -An -tx1 | tr -d ' \n' | head -c 9000)" "$u/$leaf?format=raw")" = 431
+else
+    echo "test_cli.sh: no curl: HTTP header checks skipped"
 fi
 
 echo "test_cli.sh: ok"

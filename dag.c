@@ -86,6 +86,9 @@ static int walk(cf_walk *w, const cf_cid *cid, const cf_cid *parent,
     uint8_t *block;
     size_t len;
     int err = cf_store_get(w->store, cid, &block, &len);
+    if (w->fetch && (err == CF_E_NOTFOUND || err == CF_E_CORRUPT) &&
+        !(err = w->fetch(w->fetch_ctx, cid)))
+        err = cf_store_get(w->store, cid, &block, &len);
     if (fatal(err)) {
         w->bad = *cid; // not a problem with the block, but name it
         return err;

@@ -2,17 +2,19 @@
 #define CF_OS_H
 
 // Native Windows (mingw-w64): the POSIX calls cidforge makes, mapped to
-// Win32 in os_win.c. Include it last, after every system header: it renames
+// Win32 and Winsock in os_win.c. Include it last, after every system header: it renames
 // POSIX functions with macros. POSIX builds never include it.
 //
-// A descriptor is the low 32 bits of a kernel HANDLE: Windows keeps handles
-// within 32 bits and never negative. 0, 1 and 2 stand for the standard handles.
+// A descriptor is the low 32 bits of a kernel HANDLE or SOCKET: Windows keeps
+// handles within 32 bits and never negative. 0, 1 and 2 stand for the standard handles.
 // Paths are UTF-8.
 #ifdef _WIN32
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 
 #include <errno.h>
@@ -21,6 +23,10 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
+
+#if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0600
+#error "needs _WIN32_WINNT >= 0x0600 (Windows Vista): WSAPoll"
+#endif
 
 #ifndef S_IFMT
 #define S_IFMT 0170000
@@ -46,6 +52,9 @@
 // open: fail with ELOOP on a reparse point instead of following it.
 #ifndef O_NOFOLLOW
 #define O_NOFOLLOW 0x200000
+#endif
+#ifndef O_NONBLOCK
+#define O_NONBLOCK 0x100000 // sockets only, through fcntl
 #endif
 
 struct os_stat {
@@ -73,7 +82,7 @@ int os_lstat(const char *path, struct os_stat *st);
 #define SEEK_SET 0
 #endif
 
-enum { F_SETLK = 6 };
+enum { F_GETFL = 3, F_SETFL = 4, F_SETLK = 6 };
 enum { F_RDLCK = 1, F_UNLCK = 2, F_WRLCK = 3 };
 struct flock {
     short l_type, l_whence;
@@ -110,7 +119,8 @@ int os_close(int fd);
 ssize_t os_read(int fd, void *buf, size_t len);
 ssize_t os_write(int fd, const void *buf, size_t len);
 int os_fsync(int fd);
-// F_SETLK only, whole-file locks only.
+// F_SETLK with whole-file locks; F_GETFL and F_SETFL with O_NONBLOCK on
+// sockets.
 int os_fcntl(int fd, int cmd, ...);
 int os_unlink(const char *path);
 // Write-through: the rename is on disk when this returns, which on POSIX
@@ -124,6 +134,46 @@ char *os_getenv(const char *name);
 DIR *os_opendir(const char *path);
 struct dirent *os_readdir(DIR *dir);
 int os_closedir(DIR *dir);
+
+typedef ULONG nfds_t;
+#ifndef SHUT_WR
+#define SHUT_WR SD_SEND
+#endif
+
+// Winsock reports errors through WSAGetLastError; these set errno instead.
+#ifndef OS_IMPL
+#undef getaddrinfo
+#define socket(...) os_socket(__VA_ARGS__)
+#define bind(...) os_bind(__VA_ARGS__)
+#define listen(...) os_listen(__VA_ARGS__)
+#define accept(...) os_accept(__VA_ARGS__)
+#define connect(...) os_connect(__VA_ARGS__)
+#define send(...) os_send(__VA_ARGS__)
+#define recv(...) os_recv(__VA_ARGS__)
+#define setsockopt(...) os_setsockopt(__VA_ARGS__)
+#define getsockopt(...) os_getsockopt(__VA_ARGS__)
+#define getsockname(...) os_getsockname(__VA_ARGS__)
+#define shutdown(...) os_shutdown(__VA_ARGS__)
+#define getaddrinfo(...) os_getaddrinfo(__VA_ARGS__)
+#define poll(...) os_poll(__VA_ARGS__)
+#endif
+
+int os_socket(int family, int type, int protocol);
+int os_bind(int fd, const struct sockaddr *addr, socklen_t len);
+int os_listen(int fd, int backlog);
+int os_accept(int fd, struct sockaddr *addr, socklen_t *len);
+int os_connect(int fd, const struct sockaddr *addr, socklen_t len);
+ssize_t os_send(int fd, const void *buf, size_t len, int flags);
+ssize_t os_recv(int fd, void *buf, size_t len, int flags);
+int os_setsockopt(int fd, int level, int name, const void *value,
+                  socklen_t len);
+int os_getsockopt(int fd, int level, int name, void *value, socklen_t *len);
+int os_getsockname(int fd, struct sockaddr *addr, socklen_t *len);
+int os_shutdown(int fd, int how);
+int os_getaddrinfo(const char *host, const char *service,
+                   const struct addrinfo *hints, struct addrinfo **out);
+// Sockets only.
+int os_poll(struct pollfd *fds, nfds_t count, int timeout);
 
 // Windows only, no POSIX name.
 // argv as UTF-8 (the CRT passes the ANSI code page); stdin, stdout and
