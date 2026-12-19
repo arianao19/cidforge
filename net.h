@@ -11,7 +11,8 @@ enum {
     CF_ADDR_MAX = 300,         // HOST:PORT as text
     CF_CONN_MAX = 64,          // connections a server holds at once
     CF_SERVE_TIMEOUT_MS = 10000, // per request, and per stalled write
-    CF_DRAIN_MS = 2000           // reading after a closing response
+    CF_DRAIN_MS = 2000,          // reading after a closing response
+    CF_ACCEPT_PAUSE_MS = 100     // listener rest when out of descriptors
 };
 
 // Monotonic milliseconds.
@@ -28,7 +29,8 @@ bool cf_net_addr_valid(const char *addr);
 // one, returned in *port). -1 with *why on failure.
 int cf_net_listen(const char *addr, unsigned *port, const char **why);
 
-// Serves raw blocks from s until an error on the listening socket. Single
+// Serves raw blocks from s until poll fails; then closes its connections
+// (not the listener) and returns CF_E_IO with errno set. Single
 // threaded: one poll over the listener and up to CF_CONN_MAX connections.
 int cf_serve(cf_store *s, int listener);
 

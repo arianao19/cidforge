@@ -11,4 +11,5 @@
 /test_store
 /test_fuzz
 /test_http
+/test_net
 /test_peer

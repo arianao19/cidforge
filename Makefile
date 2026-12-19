@@ -8,9 +8,11 @@ LDLIBS_Windows_NT = -static -lws2_32
 LDLIBS ?= $(LDLIBS_$(OS))
 CFLAGS = -O2 $(STD) -Wall -Wextra -Wpedantic $(WERROR) -D_FILE_OFFSET_BITS=64 $(CPPFLAGS)
 
-SRC = cid.c sha256.c dagpb.c import.c store.c dag.c http.c net.c os_win.c
+# test_net includes net.c itself.
+SRC_BASE = cid.c sha256.c dagpb.c import.c store.c dag.c http.c os_win.c
+SRC = $(SRC_BASE) net.c
 HDR = cid.h sha256.h dagpb.h import.h store.h dag.h http.h net.h os.h
-TESTS = test_cid test_dagpb test_import test_depth test_store test_fuzz test_http
+TESTS = test_cid test_dagpb test_import test_depth test_store test_fuzz test_http test_net
 
 cidforge: cidforge.c $(SRC) $(HDR)
 	$(CC) $(CFLAGS) -o $@ cidforge.c $(SRC) $(LDLIBS)
@@ -44,6 +46,9 @@ test_fuzz: test_fuzz.c testdir.h $(SRC) $(HDR)
 test_http: test_http.c $(SRC) $(HDR)
 	$(CC) $(CFLAGS) -o $@ test_http.c $(SRC) $(LDLIBS)
 
+test_net: test_net.c $(SRC) $(HDR)
+	$(CC) $(CFLAGS) -o $@ test_net.c $(SRC_BASE) $(LDLIBS)
+
 .PHONY: test clean
 test: cidforge gen test_peer $(TESTS)
 	./test_cid
@@ -53,6 +58,7 @@ test: cidforge gen test_peer $(TESTS)
 	./test_store
 	./test_fuzz
 	./test_http
+	./test_net
 	sh ./test_cli.sh
 
 clean:

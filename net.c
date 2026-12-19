@@ -297,6 +297,9 @@ static void respond(cf_store *s, conn *c, int status, const cf_http_req *r)
     c->head_len = n > 0 && (size_t)n < sizeof c->head ? (size_t)n : 0;
     c->sent = 0;
     c->writing = true;
+    // The response's own time, from now: not what the request left, and
+    // not counting the disk read above.
+    c->deadline = cf_now_ms() + CF_SERVE_TIMEOUT_MS;
     c->closing = !r->keep || !c->head_len;
 }
 
@@ -331,7 +334,7 @@ static void take(cf_store *s, conn *c)
     advance(s, c);
 }
 
-static void flush(cf_store *s, conn *c, uint64_t now)
+static void flush(cf_store *s, conn *c)
 {
     for (;;) {
         const uint8_t *p;
@@ -357,7 +360,7 @@ static void flush(cf_store *s, conn *c, uint64_t now)
         c->sent += (size_t)n;
         // A reader that takes bytes keeps its connection; a stalled one
         // loses it after the timeout.
-        c->deadline = now + CF_SERVE_TIMEOUT_MS;
+        c->deadline = cf_now_ms() + CF_SERVE_TIMEOUT_MS;
     }
     free(c->body);
     c->body = NULL;
@@ -368,22 +371,31 @@ static void flush(cf_store *s, conn *c, uint64_t now)
         shutdown(c->fd, SHUT_WR);
         c->writing = false;
         c->draining = true;
-        c->deadline = now + CF_DRAIN_MS;
+        c->deadline = cf_now_ms() + CF_DRAIN_MS;
         return;
     }
     c->writing = false;
-    c->deadline = now + CF_SERVE_TIMEOUT_MS;
+    c->deadline = cf_now_ms() + CF_SERVE_TIMEOUT_MS;
     advance(s, c);
 }
 
-static void accept_all(int listener, uint64_t now)
+// When accept may next be tried: out of descriptors, the pending
+// connection stays queued and the listener readable, so polling it would
+// spin until a descriptor frees.
+static uint64_t accept_after;
+
+static void accept_all(int listener)
 {
     for (size_t i = 0; i < CF_CONN_MAX; i++) {
         if (conns[i].fd >= 0)
             continue;
         int fd = accept(listener, NULL, NULL);
-        if (fd < 0)
-            return; // none left, or a transient error: the next poll retries
+        if (fd < 0) {
+            if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS ||
+                errno == ENOMEM)
+                accept_after = cf_now_ms() + CF_ACCEPT_PAUSE_MS;
+            return; // else none left, or an aborted one: the next poll says
+        }
         if (prepare(fd)) {
             close(fd);
             continue;
@@ -394,66 +406,85 @@ static void accept_all(int listener, uint64_t now)
         c->body = NULL;
         c->writing = c->closing = c->draining = false;
         // The whole request head must arrive within the timeout.
-        c->deadline = now + CF_SERVE_TIMEOUT_MS;
+        c->deadline = cf_now_ms() + CF_SERVE_TIMEOUT_MS;
     }
+}
+
+// One ready connection. Its deadline is checked again: serving the others
+// in the same batch may have taken past it.
+static void serve_conn(cf_store *s, conn *c)
+{
+    if (cf_now_ms() >= c->deadline)
+        drop(c);
+    else if (c->writing)
+        flush(s, c);
+    else
+        take(s, c);
+}
+
+// One poll and what it found ready.
+static int serve_once(cf_store *s, int listener)
+{
+    struct pollfd fds[CF_CONN_MAX + 1];
+    size_t slot[CF_CONN_MAX + 1];
+    uint64_t now = cf_now_ms(), next = UINT64_MAX;
+    nfds_t n = 0;
+    for (size_t i = 0; i < CF_CONN_MAX; i++) {
+        conn *c = &conns[i];
+        if (c->fd < 0)
+            continue;
+        if (now >= c->deadline) {
+            drop(c);
+            continue;
+        }
+        if (c->deadline < next)
+            next = c->deadline;
+        fds[n].fd = c->fd;
+        fds[n].events = c->writing ? POLLOUT : POLLIN;
+        fds[n].revents = 0;
+        slot[n++] = i;
+    }
+    // At the limit, or after accept ran out of descriptors, the listener
+    // is not polled: new connections wait in the kernel's backlog.
+    if (n < CF_CONN_MAX && now >= accept_after) {
+        fds[n].fd = listener;
+        fds[n].events = POLLIN;
+        fds[n].revents = 0;
+        slot[n++] = CF_CONN_MAX;
+    } else if (n < CF_CONN_MAX && accept_after < next) {
+        next = accept_after;
+    }
+    uint64_t wait = next == UINT64_MAX ? 0 : next - now;
+    int timeout = next == UINT64_MAX ? -1
+                  : wait > INT_MAX   ? INT_MAX
+                                     : (int)wait;
+    int ready = poll(fds, n, timeout);
+    if (ready < 0)
+        return errno == EINTR ? CF_OK : CF_E_IO;
+    for (nfds_t k = 0; k < n; k++) {
+        if (!fds[k].revents)
+            continue;
+        if (slot[k] == CF_CONN_MAX)
+            accept_all(listener);
+        else
+            serve_conn(s, &conns[slot[k]]);
+    }
+    return CF_OK;
 }
 
 int cf_serve(cf_store *s, int listener)
 {
-    struct pollfd fds[CF_CONN_MAX + 1];
-    size_t slot[CF_CONN_MAX + 1];
     for (size_t i = 0; i < CF_CONN_MAX; i++)
         conns[i].fd = -1;
-    for (;;) {
-        uint64_t now = cf_now_ms(), next = UINT64_MAX;
-        nfds_t n = 0;
-        for (size_t i = 0; i < CF_CONN_MAX; i++) {
-            conn *c = &conns[i];
-            if (c->fd < 0)
-                continue;
-            if (now >= c->deadline) {
-                drop(c);
-                continue;
-            }
-            if (c->deadline < next)
-                next = c->deadline;
-            fds[n].fd = c->fd;
-            fds[n].events = c->writing ? POLLOUT : POLLIN;
-            fds[n].revents = 0;
-            slot[n++] = i;
-        }
-        // At the limit the listener is not polled: new connections wait
-        // in the kernel's backlog.
-        if (n < CF_CONN_MAX) {
-            fds[n].fd = listener;
-            fds[n].events = POLLIN;
-            fds[n].revents = 0;
-            slot[n++] = CF_CONN_MAX;
-        }
-        uint64_t wait = next == UINT64_MAX ? 0 : next - now;
-        int timeout = next == UINT64_MAX ? -1
-                      : wait > INT_MAX   ? INT_MAX
-                                         : (int)wait;
-        int ready = poll(fds, n, timeout);
-        if (ready < 0 && errno == EINTR)
-            continue;
-        if (ready < 0)
-            return CF_E_IO;
-        now = cf_now_ms();
-        for (nfds_t k = 0; k < n; k++) {
-            if (!fds[k].revents)
-                continue;
-            if (slot[k] == CF_CONN_MAX) {
-                accept_all(listener, now);
-                continue;
-            }
-            conn *c = &conns[slot[k]];
-            if (c->writing)
-                flush(s, c, now);
-            else
-                take(s, c);
-        }
-    }
+    int err;
+    while (!(err = serve_once(s, listener)))
+        ;
+    int error = errno;
+    for (size_t i = 0; i < CF_CONN_MAX; i++)
+        if (conns[i].fd >= 0)
+            drop(&conns[i]);
+    errno = error;
+    return err;
 }
 
 // ---- client ----
@@ -500,6 +531,12 @@ static ssize_t recv_some(int fd, void *buf, size_t len, uint64_t deadline,
                          const char **why)
 {
     for (;;) {
+        // Checked before every call, not only when one would block: a peer
+        // that always has a little data ready must not outlast the deadline.
+        if (cf_now_ms() >= deadline) {
+            *why = "timed out";
+            return -1;
+        }
         ssize_t n = recv(fd, buf, len, 0);
         if (n >= 0)
             return n;
@@ -521,6 +558,10 @@ static int send_all(int fd, const char *p, size_t len, uint64_t deadline,
                     const char **why)
 {
     while (len) {
+        if (cf_now_ms() >= deadline) {
+            *why = "timed out";
+            return CF_E_NET;
+        }
         ssize_t n = send(fd, (const void *)p, len, 0);
         if (n > 0) {
             p += n;
@@ -637,7 +678,10 @@ static int fault(cf_fetch *f, cf_peer *p, const cf_cid *cid, int err,
     p->fd = -1;
     // A peer that sent a wrong block or broke the protocol is not asked
     // again; one that failed on the network is, up to three times in a row.
-    if (err == CF_E_NET ? ++p->faults >= 3 : err != CF_E_NOTFOUND)
+    // A 404 is a working exchange: it ends a run of network failures.
+    if (err == CF_E_NOTFOUND)
+        p->faults = 0;
+    else if (err == CF_E_NET ? ++p->faults >= 3 : true)
         p->down = true;
     if (f->report)
         f->report(f->report_ctx, p, cid, why);
@@ -660,18 +704,19 @@ static int ask(cf_fetch *f, cf_peer *p, const cf_cid *cid, size_t *len)
                      name, p->addr);
     if (n < 0 || (size_t)n >= sizeof req)
         return fault(f, p, cid, CF_E_NET, "address too long");
-    uint64_t deadline = cf_now_ms() + (uint64_t)f->timeout_ms;
     bool any;
     int err;
     for (int round = 0;; round++) {
+        // The connect and the response each get the whole timeout.
         bool reused = p->fd >= 0;
         if (!reused) {
-            p->fd = dial(p->addr, deadline, &why);
+            p->fd = dial(p->addr, cf_now_ms() + (uint64_t)f->timeout_ms, &why);
             if (p->fd < 0) {
                 snprintf(msg, sizeof msg, "connect: %s", why);
                 return fault(f, p, cid, CF_E_NET, msg);
             }
         }
+        uint64_t deadline = cf_now_ms() + (uint64_t)f->timeout_ms;
         err = exchange(f, p, req, (size_t)n, deadline, len, &any, &why);
         // A kept connection the peer closed while idle fails before any
         // byte of a response: one retry on a new connection.
