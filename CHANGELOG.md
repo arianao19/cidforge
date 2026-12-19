@@ -14,3 +14,7 @@ All notable changes are listed here. Dates are UTC. Format: [Keep a Changelog](h
 - `cidforge add`, `cat`, `verify [CID]`, `block get`, `block put`, with documented exit codes.
 - Tests: unit tests per module, a fuzz test of every decoder, corruption, truncation, crash and read-only store tests, `test_cli.sh`; `kubo_check.sh` compares with Kubo in Docker both ways.
 - CI workflow for Ubuntu, macOS, FreeBSD and Windows (UCRT64).
+- `cidforge serve`: raw block responses of the IPFS trustless gateway over plain HTTP/1.1 (GET and HEAD of `/ipfs/{cid}` with `?format=raw` or the raw `Accept`, the probe path, 304, 412). Single threaded, 64 connections, bounded heads and timeouts, loopback by default.
+- `cidforge fetch`: copies a file DAG's missing or damaged blocks from configured peers in order, storing a block only if it hashes to its CID; refuses wrong content types, chunked or oversize bodies, bad `Content-Length` and short reads. Works against Kubo's gateway.
+- `http.c`: hostile-input request and response head parsers; `test_http` checks them by hand and with a fixed-seed fuzz test. `test_peer` plays lying and stalling peers for `test_cli.sh`; `kubo_net.sh` checks fetch and serve against Kubo 0.43.2 in Docker.
+- Windows: Winsock sockets through `os_win.c`.

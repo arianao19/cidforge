@@ -5,8 +5,7 @@
 Store files as IPFS blocks on local disk, so that the CIDs cidforge prints
 are the CIDs Kubo prints for the same bytes and settings, and so that no
 byte read from the store reaches a caller unless it hashes to the CID that
-named it. Phase 2 will move blocks between configured peers; phase 1 has no
-network code.
+named it, from disk or from a peer.
 
 ## Modules
 
@@ -17,13 +16,16 @@ network code.
 | `dagpb` | PBNode, PBLink and UnixFS Data, encode and decode | disk |
 | `import` | chunker and balanced DAG builder | the file being added |
 | `store` | block files: put, get, check, sweep | disk |
-| `dag` | file DAG reader for `cat` and `verify` | the store |
+| `dag` | file DAG reader for `cat`, `verify` and `fetch` | the store |
+| `http` | HTTP/1.1 request and response heads | the network |
+| `net` | sockets, `serve`, `fetch` | the network |
 | `cidforge.c` | the command | command line |
 
 Import hands each block to a callback (`cf_put_fn`); the store is one
-callback, a test sink that only hashes is another, and a phase 2 sender can
-be a third. Readers take a `cf_store`; a phase 2 fetcher fills the same
-store, and the reader re-hashes whatever it finds there.
+callback, a test sink that only hashes is another. Readers take a
+`cf_store`. `fetch` is the DAG reader with a hook: a block missing from the
+store, or failing its hash there, is first fetched and stored, then read
+back and re-hashed like any other.
 
 ## On-disk layout
 
@@ -171,6 +173,70 @@ subtree, nested 32 deep, would make a walk visit 174^32 nodes while writing
 nothing. With it, every leaf visited yields at least one byte, so the work
 is at most the output times the depth.
 
+## Network
+
+### Wire subset
+
+Raw block responses of the IPFS trustless gateway over HTTP/1.1, nothing
+else (README.md lists the statuses and headers):
+
+- Heads are parsed by `http.c` from hostile bytes: lines end in CRLF;
+  obsolete folding, bare LF, whitespace before a colon and control bytes
+  other than HT are refused. A head ends at the first CRLF CRLF within 8192
+  bytes.
+- Requests have no body: a `Content-Length` other than 0, or any
+  `Transfer-Encoding`, is 400. So the end of a request is always the end of
+  its head, and request smuggling has nothing to work with.
+- Responses are framed by `Content-Length` only; `fetch` refuses chunked
+  coding. A gateway answering raw blocks knows their length; Kubo sends it.
+- `fetch` asks for one block at a time and reads exactly `Content-Length`
+  bytes into a buffer of `CF_BLOCK_MAX`. Bytes after the body, before the
+  next request, are a protocol error.
+
+### Server
+
+One thread, one `poll` over the listening socket and up to 64 connections,
+all nonblocking. Each connection holds an 8 KiB request buffer, a response
+head and the block being sent (at most 2 MiB): about 9 KiB plus the block,
+so 64 connections stay under 150 MiB in the worst case. At 64 the listener
+is not polled, and new connections wait in the kernel's backlog.
+
+A connection reads a request only while no response is being sent, so a
+client that pipelines gets its answers in order and cannot make the server
+buffer more than one response. Timeouts: the request head must be whole
+within 10 s of the accept or of the previous response; a response that
+makes no progress for 10 s is dropped. An error in the request itself
+closes the connection after the response; a block that is missing or bad
+does not. Before closing, the server shuts its write side and reads what
+the client still sends for up to 2 s: closing a socket with unread input
+sends a reset, which can destroy the response before the client reads it.
+
+The store re-hashes each block as it reads it (`cf_store_get`); a block
+that fails is answered with 500 and named on stderr, never sent.
+
+### Client
+
+`fetch` keeps one connection per peer, opened on demand. A request on a
+kept connection that fails before any response byte is retried once on a
+new connection: the peer may have closed it while idle. Connect, and each
+whole response, must finish within `--timeout`.
+
+| Peer event | Result |
+|---|---|
+| connect refused, timeout, reset, short body | that peer fails this block; after three in a row it is skipped for the run |
+| 404 | that peer does not have the block; the next is asked |
+| other status, bad head, `Transfer-Encoding`, no or bad `Content-Length`, wrong `Content-Type` | refused; the peer is not asked again |
+| `Content-Length` over 2 MiB | refused before the body is read; the peer is not asked again |
+| bytes that do not hash to the CID | refused, never stored; the peer is not asked again |
+| every peer fails | `fetch` stops at that block, exit 3, 4 or 1 (README.md) |
+
+A fetched block passes the same checks as one read from disk: the store
+hashes it on put and again on read, and the DAG reader checks each node's
+sizes before going below it. A peer can therefore make `fetch` fail, or
+waste up to three timeouts, but cannot make it store or yield a
+wrong byte. What it can still do: answer each request just inside the
+timeout, which slows `fetch` without failing it, or refuse blocks it has.
+
 ## Error reporting
 
 Library functions return `enum cf_err`; `CF_E_IO` leaves `errno` set. The
@@ -183,4 +249,6 @@ file concerned in every message.
 write, fsync, fcntl locks, rename, mkdir, readdir, ...) to Win32, with
 UTF-8 paths and arguments, and binary stdin and stdout. They are a subset
 of etherforge's `wirebus/os.h` and `os_win.c` (ISC, same author), plus
-`opendir`/`readdir` over `FindFirstFileW`. POSIX builds never include them.
+`opendir`/`readdir` over `FindFirstFileW`. Sockets are Winsock, numbered in
+the same space as file handles and told apart by a table, as in wirebus;
+`poll` is `WSAPoll`. POSIX builds never include them.

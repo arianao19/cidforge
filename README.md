@@ -6,10 +6,10 @@ a command. A file added with `cidforge add` gets the CID that
 blocks Kubo writes. Blocks live as flat files in a local store; every read
 re-hashes the block it reads.
 
-Phase 1, this code, is local only: no network, no DHT, no libp2p. Phase 2
-will move verified blocks between configured peers; the store and the import
-interface (a callback per block) are shaped for it, but there is no network
-code yet.
+Blocks move between peers the user names, as raw block responses of the
+IPFS HTTP trustless gateway: `cidforge serve` answers them, `cidforge fetch`
+asks for them, from cidforge or from any trustless gateway such as Kubo's.
+There is no DHT, no libp2p and no bitswap.
 
 C11 (also builds as C99), standard library and POSIX only, plus a small
 layer for native Windows. No dependencies.
@@ -40,10 +40,12 @@ cidforge [--store DIR] cat CID
 cidforge [--store DIR] verify [CID]
 cidforge [--store DIR] block get CID
 cidforge [--store DIR] block put [--codec raw|dag-pb] FILE|-
+cidforge [--store DIR] serve [--listen HOST:PORT]
+cidforge [--store DIR] fetch [--timeout S] --peer HOST:PORT [--peer HOST:PORT]... CID
 ```
 
 The store is `--store DIR`, else `$CIDFORGE_STORE`; there is no default.
-`add` and `block put` create it if missing (its parent must exist).
+`add`, `block put` and `fetch` create it if missing (its parent must exist).
 
 ```sh
 $ export CIDFORGE_STORE=$HOME/blocks
@@ -64,6 +66,23 @@ cidforge: verify: 812 blocks, all intact
   With a CID it reads that file's DAG and lists every bad or missing block.
 - `block get` writes one block; `block put` stores one (default codec raw;
   dag-pb blocks must decode) and prints its CID.
+- `serve` answers block requests over HTTP on `HOST:PORT`, default
+  `127.0.0.1:8080`, until it is killed. Port 0 picks a free port; the
+  address is printed to stderr as `listening on HOST:PORT`.
+- `fetch` walks the file DAG under CID and copies each block that is
+  missing from the store, or fails its hash there, from the peers. Peers
+  are asked in the order given; each block is stored only if it hashes to
+  its CID. Blocks already present are not fetched again, so an interrupted
+  fetch resumes where it stopped. `--timeout` (1 to 3600 s, default 30)
+  bounds the connect and each whole response. Each peer failure is printed
+  to stderr as `PEER: CID: REASON`.
+
+```sh
+alice$ cidforge --store ~/blocks serve --listen 127.0.0.1:8080
+bob$ ssh -N -L 8080:127.0.0.1:8080 alice &
+bob$ cidforge --store ~/blocks fetch --peer 127.0.0.1:8080 bafybei...
+cidforge: fetch: 194 blocks, 194 fetched (50009682 bytes) in 2462 ms
+```
 
 CIDs print as CIDv1 base32. CIDv0 (`Qm...`) is accepted wherever a CID is
 read and names the same dag-pb block.
@@ -80,6 +99,11 @@ read and names the same dag-pb block.
 
 `verify` exits 3 if it found a bad block or a file that is not a block,
 else 4 if it found a missing block, else 1 if a block could not be read.
+
+`fetch` exits with the worst answer the peers gave for the block it
+stopped at: 3 if one sent bytes that fail the hash, else 4 if one said
+404, else 1 (unreachable, timed out, or broke the protocol). 3 also covers
+a fetched DAG that fails its checks, as for `cat`.
 
 ## Formats
 
@@ -107,6 +131,67 @@ chunkers on import, CAR files, inline CIDs.
 Directories are out of scope for phase 1: importing them in a form Kubo
 agrees with needs the directory layout, link names, sorting and HAMT
 sharding past a size threshold, which is not trivial.
+
+## Network
+
+The wire format is the raw block response of the
+[trustless gateway](https://specs.ipfs.tech/http-gateways/trustless-gateway/),
+over plain HTTP/1.1 on TCP:
+
+- request: `GET` or `HEAD /ipfs/{cid}`, with `?format=raw` or
+  `Accept: application/vnd.ipld.raw`; `format` wins when both are present.
+  `/ipfs/bafkqaaa` is the probe and answers 200 with an empty body.
+- response 200: the block bytes, with `Content-Type: application/vnd.ipld.raw`,
+  `Content-Length`, `Cache-Control: public, max-age=29030400, immutable`,
+  `Etag: "{cid}.raw"`, `Content-Disposition: attachment; filename="{cid}.bin"`,
+  `Vary: Accept`, `X-Content-Type-Options: nosniff`, `Date`.
+- other answers: 304 for a matching `If-None-Match`; 404 for a block not
+  in the store, or 412 with `Cache-Control: only-if-cached`; 400 for a bad
+  CID, a path below the CID, another `format`, a request body, a missing
+  Host, or a malformed request; 404 for any other path; 405 for any other
+  method; 406 without `format=raw` or the raw `Accept`; 414 and 431 past
+  the size limits; 505 for HTTP other than 1.0 and 1.1; 500 if the store's
+  copy fails its hash (it is never sent).
+- not implemented: CAR responses, paths below a CID, `/ipns/`, ranges,
+  deserialized responses, chunked transfer coding, HTTP/2, TLS.
+
+`fetch` sends `GET /ipfs/{cid}?format=raw` with the raw `Accept` and keeps
+one connection per peer open. It refuses an answer other than 200 or 404, a
+`Transfer-Encoding`, a missing or malformed `Content-Length`, a length over
+2 MiB, a `Content-Type` other than `application/vnd.ipld.raw`, a short body,
+and bytes that do not hash to the CID. A peer that sent a wrong block or
+broke the protocol is not asked again in that run; one that failed on the
+network is skipped after three failures in a row.
+
+Security: the server is plaintext and unauthenticated. Anyone who can
+reach it can read every block in the store and learn which CIDs it holds;
+anyone on the path can watch the CIDs and the data go by. Integrity does
+not depend on the transport: `fetch` stores a block only if it hashes to
+the CID it asked for, and the CIDs come from the root down. `serve` binds
+to loopback by default. Reach a peer over SSH (`ssh -L`) or WireGuard for
+privacy. There is no TLS client: an `https://` gateway needs a local
+TLS-terminating proxy or tunnel that `fetch` can reach over plain HTTP.
+
+Limits, in `http.h` and `net.h`:
+
+- request or response head: 8192 bytes; header fields: 32 in a request,
+  64 in a response;
+- server: 64 connections at once (more wait in the listen backlog); a
+  request head must arrive within 10 s of the connection or of the last
+  response; a response that makes no progress for 10 s is dropped;
+  keep-alive and pipelined requests are served one at a time per
+  connection;
+- the server is single threaded: one `poll` loop, and each block is read
+  and hashed from disk while the others wait;
+- client: one block in flight; connect and each whole response within
+  `--timeout`; at most 16 peers.
+
+Speed on loopback (macOS 27.2, Apple M6, store on a USB SSD), the
+50 MB file of 194 blocks: `fetch` takes 2.5 s (about 20 MB/s), the same as
+`add` of the file from disk (2.3 s), because both wait for each block's
+`F_FULLFSYNC`; curl reads all 194 blocks from `serve` over one connection
+in 0.18 s (about 280 MB/s, each block re-hashed). More connections or a
+pipeline would not help until store writes overlap, so there are none.
 
 ## Compatibility with Kubo
 
@@ -141,6 +226,23 @@ Results on 2026-12-19, all equal:
 
 Reverse: 811 blocks put, 10 files read back identically. CIDv0: 178 blocks.
 
+`kubo_net.sh` runs the same image with its gateway and checks the network
+both ways, on 2026-12-19:
+
+- `cidforge fetch` from Kubo's gateway (port 8080, `?format=raw`): files of
+  0, 1, 262144, 262145, 3145729 and 50000000 bytes added with
+  `ipfs add --cid-version=1`; every `cat` identical. Kubo answers with
+  `Content-Length`, as `fetch` requires.
+- inside Kubo's container, busybox `wget` reads every block of those files
+  from `cidforge serve`; `ipfs block put` into an empty repository derives
+  the same CIDs, and `ipfs cat` gives each input byte for byte. curl checks
+  the headers.
+
+Kubo's own HTTP retrieval (`HTTPRetrieval`) is not tested: Kubo uses only
+providers with a `/tls/http` address over HTTP/2, found through delegated
+routing, and ignores plain `http://` ones. cidforge has neither TLS nor
+HTTP/2.
+
 ## Limits
 
 - Blocks: 2 MiB at most (`CF_BLOCK_MAX`), on put and on read.
@@ -161,6 +263,7 @@ Reverse: 811 blocks put, 10 files read back identically. CIDv0: 178 blocks.
   must be sorted by Name.
 - A store holds `VERSION`, `blocks/` with its 1024 shard directories, and
   `tmp/`. Symbolic links inside it are never followed.
+- Network limits: see [Network](#network).
 - Several processes may add to one store at once: each block is one
   rename. `verify` may run alongside them; it removes only its own temp
   files (`tmp/PID.SEQ`) that no writer holds.
@@ -192,10 +295,12 @@ skips the read-only store and `/dev/full` checks and says so. Big-endian
 | `import.c`, `import.h` | chunker and balanced DAG builder |
 | `store.c`, `store.h` | block store |
 | `dag.c`, `dag.h` | file DAG reader for `cat` and `verify` |
+| `http.c`, `http.h` | HTTP request and response head parsers |
+| `net.c`, `net.h` | sockets, `serve` and `fetch` |
 | `cidforge.c` | the command |
-| `os.h`, `os_win.c` | POSIX calls on Windows |
-| `test_*.c`, `test_cli.sh` | tests; `gen.c`, `testgen.h` make the test inputs |
-| `kubo_check.sh` | the Kubo comparison (needs Docker; not in `make test`) |
+| `os.h`, `os_win.c` | POSIX calls and sockets on Windows |
+| `test_*.c`, `test_cli.sh` | tests; `gen.c`, `testgen.h` make the test inputs; `test_peer.c` plays peers that lie |
+| `kubo_check.sh`, `kubo_net.sh` | the Kubo comparisons, formats and network (need Docker; not in `make test`) |
 
 See [DESIGN.md](DESIGN.md) for the on-disk layout and the failure model.
 
