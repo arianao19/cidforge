@@ -14,6 +14,14 @@ SRC = $(SRC_BASE) net.c
 HDR = cid.h sha256.h dagpb.h import.h store.h dag.h http.h net.h os.h
 TESTS = test_cid test_dagpb test_import test_depth test_store test_fuzz test_http test_net
 
+# fuzz/fuzz_NAME.c with seeds in fuzz/corpus/NAME. fuzz_dag brings its own
+# cf_store_get and includes dag.c, so no harness links store.c.
+FUZZ = varint multihash cid_bin cid_text dagpb unixfs http_request http_response dag
+FUZZ_SRC = cid.c sha256.c dagpb.c http.c
+FUZZ_CC = clang
+FUZZ_FLAGS = -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all
+FUZZ_TIME = 60
+
 cidforge: cidforge.c $(SRC) $(HDR)
 	$(CC) $(CFLAGS) -o $@ cidforge.c $(SRC) $(LDLIBS)
 
@@ -49,8 +57,8 @@ test_http: test_http.c $(SRC) $(HDR)
 test_net: test_net.c $(SRC) $(HDR)
 	$(CC) $(CFLAGS) -o $@ test_net.c $(SRC_BASE) $(LDLIBS)
 
-.PHONY: test clean
-test: cidforge gen test_peer $(TESTS)
+.PHONY: test clean fuzz fuzz-run fuzz-replay
+test: cidforge gen test_peer $(TESTS) fuzz-replay
 	./test_cid
 	./test_dagpb
 	./test_import
@@ -61,7 +69,29 @@ test: cidforge gen test_peer $(TESTS)
 	./test_net
 	sh ./test_cli.sh
 
+# Each harness as a plain program that replays its corpus: any compiler.
+fuzz-replay: $(FUZZ_SRC) dag.c $(HDR) fuzz/fuzz.h fuzz/standalone.c
+	for h in $(FUZZ); do \
+		$(CC) $(CFLAGS) -o fuzz/replay_$$h fuzz/standalone.c fuzz/fuzz_$$h.c $(FUZZ_SRC) $(LDLIBS) && \
+		./fuzz/replay_$$h fuzz/corpus/$$h/* || exit 1; \
+	done
+
+# libFuzzer builds; fuzz-run runs each for FUZZ_TIME seconds on a copy of
+# its corpus, leaving any crash as fuzz/crash-NAME-*.
+fuzz: $(FUZZ_SRC) dag.c $(HDR) fuzz/fuzz.h
+	for h in $(FUZZ); do \
+		$(FUZZ_CC) $(FUZZ_FLAGS) -o fuzz/fuzz_$$h fuzz/fuzz_$$h.c $(FUZZ_SRC) || exit 1; \
+	done
+
+fuzz-run: fuzz
+	for h in $(FUZZ); do \
+		rm -rf fuzz/work/$$h && mkdir -p fuzz/work/$$h && \
+		./fuzz/fuzz_$$h -max_total_time=$(FUZZ_TIME) -max_len=10000 -print_final_stats=1 \
+			-artifact_prefix=fuzz/crash-$$h- fuzz/work/$$h fuzz/corpus/$$h || exit 1; \
+	done
+
 clean:
 	rm -f cidforge gen test_peer $(TESTS)
-	rm -f *.exe
-	rm -rf *.dSYM
+	rm -f *.exe fuzz/*.exe
+	rm -rf *.dSYM fuzz/work fuzz/*.dSYM
+	for h in $(FUZZ); do rm -f fuzz/fuzz_$$h fuzz/replay_$$h; done

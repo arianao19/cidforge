@@ -18,7 +18,7 @@ layer for native Windows. No dependencies.
 
 ```sh
 make            # cidforge
-make test       # unit tests, fuzz test, CLI test
+make test       # unit tests, fuzz test, corpus replay, CLI test
 ```
 
 BSD make and GNU make both work. Variables pass through:
@@ -33,6 +33,27 @@ Windows: mingw-w64 (UCRT64) from an MSYS2 shell, `make test CC=gcc`.
 `fetch` wants Windows 10 version 2004 or later: before it, `WSAPoll` does
 not report a refused connect, which then shows as a timeout. The
 `.exe` is linked statically and needs only system DLLs.
+
+### Fuzzing
+
+`fuzz/fuzz_NAME.c` are libFuzzer harnesses for every decoder of untrusted
+bytes: `varint`, `multihash`, `cid_bin`, `cid_text`, `dagpb`, `unixfs`,
+`http_request`, `http_response`, and `dag` (the file DAG walk over blocks
+held in memory). Besides crashes they check invariants: a decoded value
+encodes back to its input, a parsed CID formats and parses back to itself,
+a parsed head gives the same answer without the bytes after it.
+
+```sh
+make fuzz                     # clang -fsanitize=fuzzer,address,undefined
+make fuzz-run FUZZ_TIME=600   # each harness for 600 s from fuzz/corpus/NAME
+./fuzz/fuzz_dag fuzz/corpus/dag   # one harness, until stopped
+```
+
+A crash is left as `fuzz/crash-NAME-*`; replay it with
+`./fuzz/fuzz_NAME FILE`. `make test` builds each harness with
+`fuzz/standalone.c` instead of libFuzzer and replays its corpus, so the
+seeds run with any compiler on every platform. Add a crashing input to
+`fuzz/corpus/NAME/` once it is fixed.
 
 ## Usage
 
@@ -288,7 +309,8 @@ HTTP/2.
 
 CI (`.github/workflows/ci.yml`) runs the same on every push: Ubuntu and
 macOS (C11, C99, ASan+UBSan), FreeBSD, and native Windows on GitHub's
-`windows-latest` (mingw-w64 UCRT64, C11 and C99). On Windows `test_cli.sh`
+`windows-latest` (mingw-w64 UCRT64, C11 and C99), and each fuzz harness
+for 60 s on Ubuntu. On Windows `test_cli.sh`
 skips the read-only store and `/dev/full` checks and says so. Big-endian
 (s390x): not run; all multi-byte values are built and read a byte at a time.
 
@@ -307,6 +329,7 @@ skips the read-only store and `/dev/full` checks and says so. Big-endian
 | `cidforge.c` | the command |
 | `os.h`, `os_win.c` | POSIX calls and sockets on Windows |
 | `test_*.c`, `test_cli.sh` | tests; `gen.c`, `testgen.h` make the test inputs; `test_peer.c` plays peers that lie |
+| `fuzz/` | libFuzzer harnesses, their seed corpora, `standalone.c` to replay them without libFuzzer |
 | `kubo_check.sh`, `kubo_net.sh` | the Kubo comparisons, formats and network (need Docker; not in `make test`) |
 
 See [DESIGN.md](DESIGN.md) for the on-disk layout and the failure model.

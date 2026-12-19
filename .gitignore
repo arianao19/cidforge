@@ -13,3 +13,8 @@
 /test_http
 /test_net
 /test_peer
+/fuzz/fuzz_*
+!/fuzz/fuzz_*.c
+/fuzz/replay_*
+/fuzz/work/
+/fuzz/crash-*

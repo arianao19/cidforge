@@ -25,6 +25,21 @@ jobs:
             sanitize) make test CC="cc -fsanitize=address,undefined -fno-sanitize-recover=all -g" ;;
           esac
 
+  # libFuzzer, each harness for 60 s from its seeds.
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: fuzz
+        run: make fuzz-run FUZZ_TIME=60
+      - name: keep the crash
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: fuzz-crash
+          path: fuzz/crash-*
+          if-no-files-found: ignore
+
   freebsd:
     runs-on: ubuntu-latest
     steps:
