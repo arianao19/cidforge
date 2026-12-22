@@ -178,7 +178,11 @@ static void test_blocks(void)
     expect_get(&s, &a, CF_E_CORRUPT, NULL, 0);
     check(1, 3);
     assert(!strcmp(last_problem, name) && last_err == CF_E_CORRUPT);
+    // Also while a reader has the damaged file open.
+    int held = open(file, O_RDONLY);
+    assert(held >= 0);
     assert(!cf_store_put(&s, &a, (const uint8_t *)"hello", 5));
+    close(held);
     expect_get(&s, &a, CF_OK, "hello", 5);
     // Truncated, then empty.
     write_file(file, "hel", 3);
