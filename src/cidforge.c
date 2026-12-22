@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "dag.h"
 #include "dagpb.h"
+#include "fdio.h"
 #include "import.h"
 #include "net.h"
 #include "store.h"
@@ -108,23 +109,27 @@ static int parse_cid(const char *text, cf_cid *cid)
     return EXIT_OK;
 }
 
+// A decimal number from 1 to max: no sign, no space, no leading zero.
+static bool parse_number(const char *text, unsigned long max,
+                         unsigned long *n)
+{
+    char *end;
+    if (text[0] < '1' || text[0] > '9')
+        return false;
+    errno = 0;
+    *n = strtoul(text, &end, 10);
+    return !errno && !*end && *n <= max;
+}
+
 static bool out_failed;
 
 static int write_out(void *ctx, const uint8_t *p, size_t len)
 {
     (void)ctx;
-    while (len) {
-        ssize_t n = write(STDOUT_FILENO, p, len);
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n <= 0) {
-            out_failed = true;
-            return CF_E_IO;
-        }
-        p += n;
-        len -= (size_t)n;
-    }
-    return CF_OK;
+    if (cf_write_full(STDOUT_FILENO, p, len))
+        return CF_OK;
+    out_failed = true;
+    return CF_E_IO;
 }
 
 static int open_input(const char *name)
@@ -132,23 +137,6 @@ static int open_input(const char *name)
     if (!strcmp(name, "-"))
         return STDIN_FILENO;
     return open(name, O_RDONLY);
-}
-
-// Reads up to len bytes; fewer only at the end of the input.
-static ssize_t read_full(int fd, uint8_t *p, size_t len)
-{
-    size_t got = 0;
-    while (got < len) {
-        ssize_t n = read(fd, p + got, len - got);
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n < 0)
-            return -1;
-        if (n == 0)
-            break;
-        got += (size_t)n;
-    }
-    return (ssize_t)got;
 }
 
 // Bad data outranks missing blocks, which outrank other errors.
@@ -192,15 +180,10 @@ static uint8_t io_buf[256 * 1024];
 static int cmd_add(int argc, char **argv)
 {
     cf_store *s = &store;
-    size_t chunk = CF_CHUNK_DEFAULT;
+    unsigned long chunk = CF_CHUNK_DEFAULT;
     if (argc == 3 && !strcmp(argv[0], "--chunk-size")) {
-        char *end;
-        errno = 0;
-        unsigned long n = strtoul(argv[1], &end, 10);
-        if (errno || *end || argv[1][0] < '1' || argv[1][0] > '9' ||
-            n > CF_CHUNK_MAX)
+        if (!parse_number(argv[1], CF_CHUNK_MAX, &chunk))
             return usage("--chunk-size: want 1 to 1048576");
-        chunk = (size_t)n;
         argc -= 2;
         argv += 2;
     }
@@ -213,9 +196,9 @@ static int cmd_add(int argc, char **argv)
     if (fd < 0)
         return fail(argv[0], CF_E_IO);
     cf_import im;
-    int err = cf_import_init(&im, chunk, CF_LINKS_DEFAULT, put_block, s);
+    int err = cf_import_init(&im, (size_t)chunk, CF_LINKS_DEFAULT, put_block, s);
     ssize_t n = 0;
-    while (!err && (n = read_full(fd, io_buf, sizeof io_buf)) > 0)
+    while (!err && (n = cf_read_full(fd, io_buf, sizeof io_buf)) > 0)
         err = cf_import_write(&im, io_buf, (size_t)n);
     int error = errno;
     if (fd != STDIN_FILENO)
@@ -225,14 +208,14 @@ static int cmd_add(int argc, char **argv)
         errno = error;
         return fail(argv[0], CF_E_IO);
     }
-    cf_cid root;
+    cf_cid cid;
     uint64_t size;
     if (!err)
-        err = cf_import_finish(&im, &root, &size);
+        err = cf_import_finish(&im, &cid, &size);
     cf_import_free(&im);
     if (err) // from the store: reading the input fails above
         return fail(s->root, err);
-    return print_cid(&root);
+    return print_cid(&cid);
 }
 
 static int cmd_cat(int argc, char **argv)
@@ -357,7 +340,7 @@ static int cmd_block(int argc, char **argv)
         return fail(argv[0], CF_E_IO);
     // One byte past the limit tells a block that is too big.
     static uint8_t block[CF_BLOCK_MAX + 1];
-    ssize_t n = read_full(fd, block, sizeof block);
+    ssize_t n = cf_read_full(fd, block, sizeof block);
     int error = errno;
     if (fd != STDIN_FILENO)
         close(fd);
@@ -428,11 +411,7 @@ static int cmd_fetch(int argc, char **argv)
             peers[npeers].addr = argv[1];
             peers[npeers++].fd = -1;
         } else if (!strcmp(argv[0], "--timeout")) {
-            char *end;
-            errno = 0;
-            timeout = strtoul(argv[1], &end, 10);
-            if (errno || *end || argv[1][0] < '1' || argv[1][0] > '9' ||
-                timeout > 3600)
+            if (!parse_number(argv[1], 3600, &timeout))
                 return usage("--timeout: want 1 to 3600 seconds");
         } else {
             break;

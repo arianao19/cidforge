@@ -8,10 +8,10 @@ LDLIBS_Windows_NT = -static -lws2_32
 LDLIBS ?= $(LDLIBS_$(OS))
 CFLAGS = -O2 $(STD) -Wall -Wextra -Wpedantic $(WERROR) -Isrc -D_FILE_OFFSET_BITS=64 $(CPPFLAGS)
 
-OBJ = src/cid.o src/sha256.o src/dagpb.o src/import.o src/store.o src/dag.o \
-	src/http.o src/os_win.o src/net.o
-HDR = src/cid.h src/sha256.h src/dagpb.h src/import.h src/store.h src/dag.h \
-	src/http.h src/net.h src/os.h
+OBJ = src/cid.o src/sha256.o src/dagpb.o src/import.o src/fdio.o src/store.o \
+	src/dag.o src/http.o src/os_win.o src/net.o
+HDR = src/cid.h src/sha256.h src/dagpb.h src/import.h src/fdio.h src/store.h \
+	src/dag.h src/http.h src/net.h src/os.h
 
 # Each is tests/NAME.c linked with the library. gen makes test inputs;
 # test_peer is a peer that lies, for test_cli.sh.

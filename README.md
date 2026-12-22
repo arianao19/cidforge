@@ -322,6 +322,7 @@ skips the read-only store and `/dev/full` checks and says so. Big-endian
 | `src/sha256.c`, `src/sha256.h` | SHA-256 |
 | `src/dagpb.c`, `src/dagpb.h` | dag-pb and UnixFS encode and decode |
 | `src/import.c`, `src/import.h` | chunker and balanced DAG builder |
+| `src/fdio.c`, `src/fdio.h` | whole reads and writes on a descriptor |
 | `src/store.c`, `src/store.h` | block store |
 | `src/dag.c`, `src/dag.h` | file DAG reader for `cat` and `verify` |
 | `src/http.c`, `src/http.h` | HTTP request and response head parsers |

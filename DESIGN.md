@@ -15,6 +15,7 @@ named it, from disk or from a peer.
 | `sha256` | FIPS 180-4 SHA-256 | |
 | `dagpb` | PBNode, PBLink and UnixFS Data, encode and decode | disk |
 | `import` | chunker and balanced DAG builder | the file being added |
+| `fdio` | whole reads and writes on a descriptor | |
 | `store` | block files: put, get, check, sweep | disk |
 | `dag` | file DAG reader for `cat`, `verify` and `fetch` | the store |
 | `http` | HTTP/1.1 request and response heads | the network |

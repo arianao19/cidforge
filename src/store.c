@@ -3,6 +3,7 @@
 #define _DARWIN_C_SOURCE // F_FULLFSYNC is hidden under strict POSIX
 #endif
 #include "store.h"
+#include "fdio.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -56,20 +57,6 @@ static bool block_path(const cf_store *s, const cf_cid *cid,
     shard[2] = 0;
     return path(dir, "%s/blocks/%s", s->root, shard) &&
            path(file, "%s/%s", dir, name);
-}
-
-static bool write_all(int fd, const uint8_t *p, size_t len)
-{
-    while (len) {
-        ssize_t n = write(fd, p, len);
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n <= 0)
-            return false;
-        p += n;
-        len -= (size_t)n;
-    }
-    return true;
 }
 
 static bool durable(int fd)
@@ -154,7 +141,7 @@ static int write_file(cf_store *s, const char *dir, const char *file,
     }
     if (fd < 0)
         return CF_E_IO;
-    bool renamed = write_all(fd, data, len) && durable(fd) &&
+    bool renamed = cf_write_full(fd, data, len) && durable(fd) &&
                    rename(tmp, file) == 0;
     int error = errno;
     bool closed = close(fd) == 0;
@@ -232,24 +219,14 @@ int cf_store_open(cf_store *s, const char *root, bool create)
     if (fd < 0)
         return errno == ENOENT ? CF_E_STORE : CF_E_IO;
     // One byte more than the text: a longer file is caught too.
-    size_t n = 0;
-    while (n < sizeof text) {
-        ssize_t got = read(fd, text + n, sizeof text - n);
-        if (got < 0 && errno == EINTR)
-            continue;
-        if (got <= 0) {
-            if (got < 0) {
-                int error = errno;
-                close(fd);
-                errno = error;
-                return CF_E_IO;
-            }
-            break;
-        }
-        n += (size_t)got;
-    }
+    ssize_t n = cf_read_full(fd, (uint8_t *)text, sizeof text);
+    int error = errno;
     close(fd);
-    if (n != sizeof version_text - 1 || memcmp(text, version_text, n)) {
+    if (n < 0) {
+        errno = error;
+        return CF_E_IO;
+    }
+    if (n != sizeof version_text - 1 || memcmp(text, version_text, (size_t)n)) {
         errno = EINVAL;
         return CF_E_STORE;
     }
@@ -278,28 +255,21 @@ static int read_block(const char *file, const cf_cid *cid, uint8_t **data,
         return CF_E_CORRUPT;
     }
     // One byte more than the size: a file that grew is caught too.
-    size_t want = (size_t)st.st_size + 1, got = 0;
+    size_t want = (size_t)st.st_size + 1;
     uint8_t *buf = malloc(want);
     if (!buf) {
         close(fd);
         return CF_E_NOMEM;
     }
-    while (got < want) {
-        ssize_t n = read(fd, buf + got, want - got);
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n < 0) {
-            int error = errno;
-            free(buf);
-            close(fd);
-            errno = error;
-            return CF_E_IO;
-        }
-        if (n == 0)
-            break;
-        got += (size_t)n;
-    }
+    ssize_t n = cf_read_full(fd, buf, want);
+    int error = errno;
     close(fd);
+    if (n < 0) {
+        free(buf);
+        errno = error;
+        return CF_E_IO;
+    }
+    size_t got = (size_t)n;
     cf_cid have;
     cf_cid_of(&have, cid->codec, buf, got);
     if (got != want - 1 || !cf_cid_equal(&have, cid)) {
