@@ -222,6 +222,7 @@ fi
 start() {
     name=$1
     shift
+    : >"$work/$name.err" # the loop may read it before CMD's shell opens it
     "$@" 2>"$work/$name.err" &
     pids="$pids $!"
     i=0
