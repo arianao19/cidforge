@@ -153,9 +153,32 @@ static void accept_pause(void)
 #endif
 }
 
+// Nobody else can bind a port we listen on, even by asking to share it.
+static void port_exclusive(void)
+{
+    unsigned port;
+    const char *why;
+    int l = cf_net_listen("127.0.0.1:0", &port, &why);
+    assert(l >= 0);
+    int thief = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+    assert(thief >= 0);
+    // In parentheses: the system's own call, not the macro of os.h.
+    assert(!(setsockopt)(thief, SOL_SOCKET, SO_REUSEADDR, (const void *)&one,
+                         sizeof one));
+    struct sockaddr_in sin;
+    memset(&sin, 0, sizeof sin);
+    sin.sin_family = AF_INET;
+    sin.sin_port = htons((unsigned short)port);
+    sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    assert(bind(thief, (struct sockaddr *)&sin, sizeof sin) < 0);
+    cf_net_close(thief);
+    cf_net_close(l);
+}
+
 int main(void)
 {
     cf_net_init();
+    port_exclusive();
     respond_deadline();
     fault_count();
     client_deadline();

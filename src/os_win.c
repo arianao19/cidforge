@@ -680,9 +680,10 @@ int os_setsockopt(int fd, int level, int name, const void *value,
                   socklen_t len)
 {
     // Windows rebinds a port held only by TIME_WAIT without it, and there
-    // SO_REUSEADDR would let a second socket take a port in use.
+    // SO_REUSEADDR would let a second socket take a port in use. Its
+    // opposite keeps other programs from doing that to us.
     if (level == SOL_SOCKET && name == SO_REUSEADDR)
-        return 0;
+        name = SO_EXCLUSIVEADDRUSE;
     return setsockopt((SOCKET)(intptr_t)fd, level, name, value, len) == 0
                ? 0
                : fail_wsa();
