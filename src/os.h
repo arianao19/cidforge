@@ -2,12 +2,12 @@
 #define CF_OS_H
 
 // Native Windows (mingw-w64): the POSIX calls cidforge makes, mapped to
-// Win32 and Winsock in os_win.c. Include it last, after every system header: it renames
-// POSIX functions with macros. POSIX builds never include it.
+// Win32 and Winsock in os_win.c. Include it last, after every system header:
+// it renames POSIX functions with macros. POSIX builds never include it.
 //
 // A descriptor is the low 32 bits of a kernel HANDLE or SOCKET: Windows keeps
-// handles within 32 bits and never negative. 0, 1 and 2 stand for the standard handles.
-// Paths are UTF-8.
+// handles within 32 bits and never negative. 0, 1 and 2 stand for the standard
+// handles. Paths are UTF-8.
 #ifdef _WIN32
 
 #ifndef WIN32_LEAN_AND_MEAN

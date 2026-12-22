@@ -196,7 +196,8 @@ static bool authority(span v)
     for (size_t i = 0; i < v.len; i++) {
         unsigned char c = (unsigned char)v.p[i];
         if (!(digit((char)c) || (c >= 'a' && c <= 'z') ||
-              (c >= 'A' && c <= 'Z') || (c && strchr("-._~%!$&'()*+,;=:[]", c))))
+              (c >= 'A' && c <= 'Z') ||
+              (c && strchr("-._~%!$&'()*+,;=:[]", c))))
             return false;
     }
     return true;
@@ -240,61 +241,63 @@ static int target(cf_http_req *r, span t, int *format)
     return 200;
 }
 
-int cf_http_request(cf_http_req *r, const char *p, size_t len, size_t *used)
+// No whole head yet: 0 while more may come, else the status to refuse it.
+static int unfinished(const char *p, size_t len)
 {
-    memset(r, 0, sizeof *r);
-    *used = 0;
-    // Known before any limit is checked: a HEAD gets no body, errors too.
-    r->head = len >= 5 && !memcmp(p, "HEAD ", 5);
-    size_t hl = head_len(p, len);
-    if (!hl) {
-        if (len < CF_HTTP_HEAD_MAX)
-            return 0;
-        for (size_t i = 1; i < CF_HTTP_HEAD_MAX; i++)
-            if (p[i] == '\n' && p[i - 1] == '\r')
-                return 431;
-        return 414;
-    }
-    size_t at = 0;
-    span line, name, value;
-    if (!next_line(p, hl, &at, &line))
-        return 400;
-    // method SP request-target SP HTTP-version, single spaces.
+    if (len < CF_HTTP_HEAD_MAX)
+        return 0;
+    for (size_t i = 1; i < CF_HTTP_HEAD_MAX; i++)
+        if (p[i] == '\n' && p[i - 1] == '\r')
+            return 431;
+    return 414;
+}
+
+// method SP request-target SP HTTP-version, single spaces. 200, or the
+// status to refuse it.
+static int request_line(span line, span *method, span *t, bool *v11)
+{
     const char *sp1 = memchr(line.p, ' ', line.len);
     if (!sp1)
         return 400;
-    span method = {line.p, (size_t)(sp1 - line.p)};
-    span rest = {sp1 + 1, line.len - method.len - 1};
+    *method = (span){line.p, (size_t)(sp1 - line.p)};
+    span rest = {sp1 + 1, line.len - method->len - 1};
     const char *sp2 = memchr(rest.p, ' ', rest.len);
-    if (!sp2 || !method.len)
+    if (!sp2 || !method->len)
         return 400;
-    span t = {rest.p, (size_t)(sp2 - rest.p)};
-    span version = {sp2 + 1, rest.len - t.len - 1};
-    for (size_t i = 0; i < method.len; i++)
-        if (!tchar((unsigned char)method.p[i]))
+    *t = (span){rest.p, (size_t)(sp2 - rest.p)};
+    span version = {sp2 + 1, rest.len - t->len - 1};
+    for (size_t i = 0; i < method->len; i++)
+        if (!tchar((unsigned char)method->p[i]))
             return 400;
-    if (!t.len)
+    if (!t->len)
         return 400;
-    for (size_t i = 0; i < t.len; i++)
-        if (t.p[i] < 0x21 || t.p[i] > 0x7e)
+    for (size_t i = 0; i < t->len; i++)
+        if (t->p[i] < 0x21 || t->p[i] > 0x7e)
             return 400;
-    r->head = eq(method, "HEAD");
-    bool v11 = eq(version, "HTTP/1.1");
-    if (!v11 && !eq(version, "HTTP/1.0")) {
-        if (version.len == 8 && !memcmp(version.p, "HTTP/", 5) &&
-            digit(version.p[5]) && version.p[6] == '.' &&
-            digit(version.p[7]))
-            return 505;
-        return 400;
-    }
-    int format;
-    int status = target(r, t, &format);
+    *v11 = eq(version, "HTTP/1.1");
+    if (*v11 || eq(version, "HTTP/1.0"))
+        return 200;
+    bool other = version.len == 8 && !memcmp(version.p, "HTTP/", 5) &&
+                 digit(version.p[5]) && version.p[6] == '.' &&
+                 digit(version.p[7]);
+    return other ? 505 : 400;
+}
 
-    unsigned fields = 0, hosts = 0;
-    bool accept = false, close = false;
-    span tags[CF_HTTP_REQ_FIELDS];
-    unsigned ntags = 0;
-    while (next_line(p, hl, &at, &line)) {
+typedef struct {
+    unsigned hosts, ntags;
+    bool accept; // names the raw type
+    bool close;
+    span tags[CF_HTTP_REQ_FIELDS]; // If-None-Match values
+} req_fields;
+
+// The header fields from *at on. 200, or the status to refuse them.
+static int request_fields(cf_http_req *r, const char *p, size_t len,
+                          size_t *at, req_fields *f)
+{
+    span line, name, value;
+    unsigned fields = 0;
+    memset(f, 0, sizeof *f);
+    while (next_line(p, len, at, &line)) {
         if (++fields > CF_HTTP_REQ_FIELDS)
             return 431;
         if (!field(line, &name, &value))
@@ -302,33 +305,26 @@ int cf_http_request(cf_http_req *r, const char *p, size_t len, size_t *used)
         if (ieq(name, "host")) {
             if (!authority(value))
                 return 400;
-            hosts++;
-        }
-        else if (ieq(name, "content-length") && !eq(value, "0"))
+            f->hosts++;
+        } else if (ieq(name, "content-length") && !eq(value, "0")) {
             return 400; // requests have no body
-        else if (ieq(name, "transfer-encoding"))
+        } else if (ieq(name, "transfer-encoding")) {
             return 400;
-        else if (ieq(name, "accept"))
-            accept |= accepts_raw(value);
-        else if (ieq(name, "connection"))
-            close |= has_elem(value, "close");
-        else if (ieq(name, "cache-control"))
+        } else if (ieq(name, "accept")) {
+            f->accept |= accepts_raw(value);
+        } else if (ieq(name, "connection")) {
+            f->close |= has_elem(value, "close");
+        } else if (ieq(name, "cache-control")) {
             r->only_if_cached |= has_elem(value, "only-if-cached");
-        else if (ieq(name, "if-none-match"))
-            tags[ntags++] = value;
+        } else if (ieq(name, "if-none-match")) {
+            f->tags[f->ntags++] = value;
+        }
     }
-    // RFC 9112 3.2: exactly one Host in HTTP/1.1, at most one before.
-    if (hosts > 1 || (v11 && !hosts))
-        return 400;
-    if (!r->head && !eq(method, "GET"))
-        return 405;
-    if (status != 200)
-        return status;
-    if (format < 0)
-        return 400;
-    if (!format && !accept)
-        return 406;
-    r->keep = v11 && !close;
+    return 200;
+}
+
+static bool not_modified(const cf_http_req *r, const req_fields *f)
+{
     char etag[CF_CID_STR_MAX + 8] = "\"bafkqaaa.raw\"";
     if (!r->probe) {
         char text[CF_CID_STR_MAX];
@@ -337,8 +333,48 @@ int cf_http_request(cf_http_req *r, const char *p, size_t len, size_t *used)
         strcat(etag, text);
         strcat(etag, ".raw\"");
     }
-    for (unsigned i = 0; i < ntags; i++)
-        r->not_modified |= tag_matches(tags[i], etag);
+    for (unsigned i = 0; i < f->ntags; i++)
+        if (tag_matches(f->tags[i], etag))
+            return true;
+    return false;
+}
+
+int cf_http_request(cf_http_req *r, const char *p, size_t len, size_t *used)
+{
+    memset(r, 0, sizeof *r);
+    *used = 0;
+    // Known before any limit is checked: a HEAD gets no body, errors too.
+    r->head = len >= 5 && !memcmp(p, "HEAD ", 5);
+    size_t hl = head_len(p, len);
+    if (!hl)
+        return unfinished(p, len);
+    size_t at = 0;
+    span line, method, t;
+    bool v11;
+    int err;
+    if (!next_line(p, hl, &at, &line))
+        return 400;
+    if ((err = request_line(line, &method, &t, &v11)) != 200)
+        return err;
+    // A bad target is reported only if the rest of the head is good.
+    int format;
+    int status = target(r, t, &format);
+    req_fields f;
+    if ((err = request_fields(r, p, hl, &at, &f)) != 200)
+        return err;
+    // RFC 9112 3.2: exactly one Host in HTTP/1.1, at most one before.
+    if (f.hosts > 1 || (v11 && !f.hosts))
+        return 400;
+    if (!r->head && !eq(method, "GET"))
+        return 405;
+    if (status != 200)
+        return status;
+    if (format < 0)
+        return 400;
+    if (!format && !f.accept)
+        return 406;
+    r->keep = v11 && !f.close;
+    r->not_modified = not_modified(r, &f);
     *used = hl;
     return 200;
 }
@@ -347,6 +383,41 @@ static int bad(cf_http_resp *r, const char *why)
 {
     r->why = why;
     return CF_E_HTTP;
+}
+
+// HTTP-version SP 3DIGIT SP [reason]; the space is optional when the
+// reason is empty, as some servers send it.
+static bool status_line(cf_http_resp *r, span line)
+{
+    if (line.len < 12 ||
+        (memcmp(line.p, "HTTP/1.1 ", 9) && memcmp(line.p, "HTTP/1.0 ", 9)) ||
+        line.p[9] < '1' || line.p[9] > '5' || // 100 to 599 (RFC 9110 15)
+        !digit(line.p[10]) || !digit(line.p[11]) ||
+        (line.len > 12 && line.p[12] != ' '))
+        return false;
+    for (size_t i = 12; i < line.len; i++) {
+        unsigned char c = (unsigned char)line.p[i];
+        if (c != '\t' && (c < 0x20 || c == 0x7f))
+            return false;
+    }
+    for (size_t i = 9; i < 12; i++)
+        r->status = r->status * 10 + (unsigned)(line.p[i] - '0');
+    r->keep = line.p[7] == '1';
+    return true;
+}
+
+// 1 to 19 digits: no sign, no list, no overflow of 64 bits.
+static bool content_length(span value, uint64_t *n)
+{
+    if (!value.len || value.len > 19)
+        return false;
+    *n = 0;
+    for (size_t i = 0; i < value.len; i++) {
+        if (!digit(value.p[i]))
+            return false;
+        *n = *n * 10 + (uint64_t)(value.p[i] - '0');
+    }
+    return true;
 }
 
 int cf_http_response(cf_http_resp *r, const char *p, size_t len, size_t *used)
@@ -359,22 +430,8 @@ int cf_http_response(cf_http_resp *r, const char *p, size_t len, size_t *used)
                                       : bad(r, "response head over 8192 bytes");
     size_t at = 0;
     span line, name, value;
-    // HTTP-version SP 3DIGIT SP [reason]; the space is optional when the
-    // reason is empty, as some servers send it.
-    if (!next_line(p, hl, &at, &line) || line.len < 12 ||
-        (memcmp(line.p, "HTTP/1.1 ", 9) && memcmp(line.p, "HTTP/1.0 ", 9)) ||
-        line.p[9] < '1' || line.p[9] > '5' || // 100 to 599 (RFC 9110 15)
-        !digit(line.p[10]) || !digit(line.p[11]) ||
-        (line.len > 12 && line.p[12] != ' '))
+    if (!next_line(p, hl, &at, &line) || !status_line(r, line))
         return bad(r, "malformed status line");
-    for (size_t i = 12; i < line.len; i++) {
-        unsigned char c = (unsigned char)line.p[i];
-        if (c != '\t' && (c < 0x20 || c == 0x7f))
-            return bad(r, "malformed status line");
-    }
-    r->status = (unsigned)(line.p[9] - '0') * 100 +
-                (unsigned)(line.p[10] - '0') * 10 + (unsigned)(line.p[11] - '0');
-    r->keep = line.p[7] == '1';
     unsigned fields = 0, types = 0;
     while (next_line(p, hl, &at, &line)) {
         if (++fields > CF_HTTP_RESP_FIELDS)
@@ -382,15 +439,9 @@ int cf_http_response(cf_http_resp *r, const char *p, size_t len, size_t *used)
         if (!field(line, &name, &value))
             return bad(r, "malformed header field");
         if (ieq(name, "content-length")) {
-            // 1 to 19 digits: no sign, no list, no overflow of 64 bits.
-            if (!value.len || value.len > 19)
+            uint64_t n;
+            if (!content_length(value, &n))
                 return bad(r, "bad Content-Length");
-            uint64_t n = 0;
-            for (size_t i = 0; i < value.len; i++) {
-                if (!digit(value.p[i]))
-                    return bad(r, "bad Content-Length");
-                n = n * 10 + (uint64_t)(value.p[i] - '0');
-            }
             if (r->has_length && n != r->length)
                 return bad(r, "conflicting Content-Length");
             r->has_length = true;

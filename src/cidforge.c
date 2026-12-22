@@ -84,6 +84,13 @@ static int fail(const char *what, int err)
     return exit_code(err);
 }
 
+static int fail_cid(const cf_cid *cid, int err)
+{
+    char name[CF_CID_STR_MAX];
+    cf_cid_format(cid, name);
+    return fail(name, err);
+}
+
 static const char *root;
 static cf_store store;
 
@@ -196,7 +203,8 @@ static int cmd_add(int argc, char **argv)
     if (fd < 0)
         return fail(argv[0], CF_E_IO);
     cf_import im;
-    int err = cf_import_init(&im, (size_t)chunk, CF_LINKS_DEFAULT, put_block, s);
+    int err = cf_import_init(&im, (size_t)chunk, CF_LINKS_DEFAULT, put_block,
+                             s);
     ssize_t n = 0;
     while (!err && (n = cf_read_full(fd, io_buf, sizeof io_buf)) > 0)
         err = cf_import_write(&im, io_buf, (size_t)n);
@@ -237,12 +245,7 @@ static int cmd_cat(int argc, char **argv)
     int err = cf_walk_file(&w, &cid, &size);
     if (out_failed)
         return fail("stdout", err);
-    if (err) {
-        char name[CF_CID_STR_MAX];
-        cf_cid_format(&w.bad, name);
-        return fail(name, err);
-    }
-    return EXIT_OK;
+    return err ? fail_cid(&w.bad, err) : EXIT_OK;
 }
 
 static int cmd_verify(int argc, char **argv)
@@ -266,11 +269,8 @@ static int cmd_verify(int argc, char **argv)
         uint64_t size;
         int err = cf_walk_file(&w, &cid, &size);
         worst = flush_stdout(worst);
-        if (err == CF_E_IO || err == CF_E_NOMEM) {
-            char name[CF_CID_STR_MAX];
-            cf_cid_format(&w.bad, name);
-            return worse(worst, fail(name, err));
-        }
+        if (err == CF_E_IO || err == CF_E_NOMEM)
+            return worse(worst, fail_cid(&w.bad, err));
         fprintf(stderr, "cidforge: verify: %llu blocks read, %llu bad\n",
                 (unsigned long long)w.blocks, (unsigned long long)w.problems);
         return worst;
@@ -290,36 +290,35 @@ static int cmd_verify(int argc, char **argv)
     if (err)
         return worse(worst, fail("blocks", err));
     fprintf(stderr, "cidforge: verify: %llu blocks, %s\n",
-            (unsigned long long)blocks, worst ? "problems above" : "all intact");
+            (unsigned long long)blocks,
+            worst ? "problems above" : "all intact");
     return worst;
 }
 
-static int cmd_block(int argc, char **argv)
+static int block_get(int argc, char **argv)
+{
+    cf_cid cid;
+    if (argc != 1)
+        return usage("block get: want one CID");
+    int code = parse_cid(argv[0], &cid);
+    if (!code)
+        code = open_store(false);
+    if (code)
+        return code;
+    uint8_t *data;
+    size_t len;
+    int err = cf_store_get(&store, &cid, &data, &len);
+    if (err)
+        return fail(argv[0], err);
+    err = write_out(NULL, data, len);
+    free(data);
+    return err ? fail("stdout", err) : EXIT_OK;
+}
+
+static int block_put(int argc, char **argv)
 {
     cf_store *s = &store;
-    if (argc >= 1 && !strcmp(argv[0], "get")) {
-        cf_cid cid;
-        if (argc != 2)
-            return usage("block get: want one CID");
-        int code = parse_cid(argv[1], &cid);
-        if (!code)
-            code = open_store(false);
-        if (code)
-            return code;
-        uint8_t *data;
-        size_t len;
-        int err = cf_store_get(s, &cid, &data, &len);
-        if (err)
-            return fail(argv[1], err);
-        err = write_out(NULL, data, len);
-        free(data);
-        return err ? fail("stdout", err) : EXIT_OK;
-    }
-    if (argc < 1 || strcmp(argv[0], "put"))
-        return usage("block: want get or put");
     unsigned codec = CF_RAW;
-    argc--;
-    argv++;
     if (argc == 3 && !strcmp(argv[0], "--codec")) {
         if (!strcmp(argv[1], "raw"))
             codec = CF_RAW;
@@ -361,6 +360,15 @@ static int cmd_block(int argc, char **argv)
     return print_cid(&cid);
 }
 
+static int cmd_block(int argc, char **argv)
+{
+    if (argc >= 1 && !strcmp(argv[0], "get"))
+        return block_get(argc - 1, argv + 1);
+    if (argc >= 1 && !strcmp(argv[0], "put"))
+        return block_put(argc - 1, argv + 1);
+    return usage("block: want get or put");
+}
+
 static int cmd_serve(int argc, char **argv)
 {
     const char *addr = "127.0.0.1:8080";
@@ -395,47 +403,53 @@ static void peer_failed(void *ctx, const cf_peer *peer, const cf_cid *cid,
     fprintf(stderr, "cidforge: fetch: %s: %s: %s\n", peer->addr, name, why);
 }
 
-static int cmd_fetch(int argc, char **argv)
+// The options of fetch into f, leaving the CID in argv.
+static int fetch_options(int *argc, char ***argv, cf_fetch *f)
 {
     enum { PEERS_MAX = 16 };
     static cf_peer peers[PEERS_MAX];
-    static uint8_t buf[CF_BLOCK_MAX];
-    size_t npeers = 0;
     unsigned long timeout = 30;
-    while (argc > 2 && argv[0][0] == '-') {
-        if (!strcmp(argv[0], "--peer")) {
-            if (npeers == PEERS_MAX)
+    f->peers = peers;
+    for (; *argc > 2; *argc -= 2, *argv += 2) {
+        const char *name = (*argv)[0], *value = (*argv)[1];
+        if (!strcmp(name, "--peer")) {
+            if (f->npeers == PEERS_MAX)
                 return usage("fetch: at most 16 peers");
-            if (!cf_net_addr_valid(argv[1]))
+            if (!cf_net_addr_valid(value))
                 return usage("--peer: want HOST:PORT");
-            peers[npeers].addr = argv[1];
-            peers[npeers++].fd = -1;
-        } else if (!strcmp(argv[0], "--timeout")) {
-            if (!parse_number(argv[1], 3600, &timeout))
+            peers[f->npeers].addr = value;
+            peers[f->npeers++].fd = -1;
+        } else if (!strcmp(name, "--timeout")) {
+            if (!parse_number(value, 3600, &timeout))
                 return usage("--timeout: want 1 to 3600 seconds");
         } else {
             break;
         }
-        argc -= 2;
-        argv += 2;
     }
-    if (argc != 1 || !npeers)
+    f->timeout_ms = (int)timeout * 1000;
+    if (*argc != 1 || !f->npeers)
         return usage("fetch: want --peer HOST:PORT and one CID");
+    return EXIT_OK;
+}
+
+static int cmd_fetch(int argc, char **argv)
+{
+    static uint8_t buf[CF_BLOCK_MAX];
+    cf_fetch f;
+    memset(&f, 0, sizeof f);
+    f.store = &store;
+    f.report = peer_failed;
+    f.buf = buf;
+    int code = fetch_options(&argc, &argv, &f);
+    if (code)
+        return code;
     cf_cid cid;
-    int code = parse_cid(argv[0], &cid);
+    code = parse_cid(argv[0], &cid);
     if (!code)
         code = open_store(true);
     if (code)
         return code;
     cf_net_init();
-    cf_fetch f;
-    memset(&f, 0, sizeof f);
-    f.store = &store;
-    f.peers = peers;
-    f.npeers = npeers;
-    f.timeout_ms = (int)timeout * 1000;
-    f.report = peer_failed;
-    f.buf = buf;
     cf_walk w;
     memset(&w, 0, sizeof w);
     w.store = &store;
@@ -443,13 +457,10 @@ static int cmd_fetch(int argc, char **argv)
     w.fetch_ctx = &f;
     uint64_t start = cf_now_ms(), size;
     int err = cf_walk_file(&w, &cid, &size);
-    for (size_t i = 0; i < npeers; i++)
-        cf_net_close(peers[i].fd);
-    if (err) {
-        char name[CF_CID_STR_MAX];
-        cf_cid_format(&w.bad, name);
-        return fail(name, err);
-    }
+    for (size_t i = 0; i < f.npeers; i++)
+        cf_net_close(f.peers[i].fd);
+    if (err)
+        return fail_cid(&w.bad, err);
     fprintf(stderr,
             "cidforge: fetch: %llu blocks, %llu fetched (%llu bytes) in "
             "%llu ms\n",

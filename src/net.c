@@ -229,66 +229,79 @@ static void drop(conn *c)
     c->fd = -1;
 }
 
-static void respond(cf_store *s, conn *c, int status, const cf_http_req *r)
+// The block r asks for into c->body. 200, or the status that says why not.
+static int load(cf_store *s, conn *c, const cf_http_req *r)
 {
-    char name[CF_CID_STR_MAX] = "bafkqaaa";
-    c->body = NULL;
-    c->body_len = 0;
-    if (status == 200 && !r->probe) {
-        cf_cid_format(&r->cid, name);
-        int err = cf_store_get(s, &r->cid, &c->body, &c->body_len);
-        if (err == CF_E_NOTFOUND) {
-            status = r->only_if_cached ? 412 : 404;
-        } else if (err) {
-            // The store re-hashed the block: a bad one is never sent.
-            fprintf(stderr, "cidforge: serve: %s: %s\n", name,
-                    err == CF_E_IO ? strerror(errno) : cf_strerror(err));
-            status = 500;
-        }
-    }
-    if (status == 200 && r->not_modified)
-        status = 304;
+    int err = cf_store_get(s, &r->cid, &c->body, &c->body_len);
+    if (!err)
+        return 200;
+    if (err == CF_E_NOTFOUND)
+        return r->only_if_cached ? 412 : 404;
+    // The store re-hashed the block: a bad one is never sent.
+    char name[CF_CID_STR_MAX];
+    int error = errno;
+    cf_cid_format(&r->cid, name);
+    fprintf(stderr, "cidforge: serve: %s: %s\n", name,
+            err == CF_E_IO ? strerror(error) : cf_strerror(err));
+    return 500;
+}
+
+// The response head into c->head; returns snprintf's count.
+static int format_head(conn *c, int status, const cf_http_req *r)
+{
     char date[64] = "Thu, 01 Jan 1970 00:00:00 GMT";
     time_t now = time(NULL);
     struct tm *tm = gmtime(&now);
     if (tm)
         strftime(date, sizeof date, "%a, %d %b %Y %H:%M:%S GMT", tm);
     const char *close = r->keep ? "" : "Connection: close\r\n";
-    int n;
-    if (status == 200)
-        n = snprintf(c->head, sizeof c->head,
-                     "HTTP/1.1 200 OK\r\n"
-                     "Date: %s\r\n"
-                     "Content-Type: application/vnd.ipld.raw\r\n"
-                     "Content-Length: %lu\r\n"
-                     "Content-Disposition: attachment; filename=\"%s.bin\"\r\n"
-                     "Cache-Control: public, max-age=29030400, immutable\r\n"
-                     "Etag: \"%s.raw\"\r\n"
-                     "Vary: Accept\r\n"
-                     "X-Content-Type-Options: nosniff\r\n"
-                     "%s\r\n",
-                     date, (unsigned long)c->body_len, name, name, close);
-    else if (status == 304)
-        n = snprintf(c->head, sizeof c->head,
-                     "HTTP/1.1 304 Not Modified\r\n"
-                     "Date: %s\r\n"
-                     "Cache-Control: public, max-age=29030400, immutable\r\n"
-                     "Etag: \"%s.raw\"\r\n"
-                     "Vary: Accept\r\n"
-                     "%s\r\n",
-                     date, name, close);
-    else
-        n = snprintf(c->head, sizeof c->head,
-                     "HTTP/1.1 %d %s\r\n"
-                     "Date: %s\r\n"
-                     "Content-Type: text/plain; charset=utf-8\r\n"
-                     "Content-Length: %lu\r\n"
-                     "X-Content-Type-Options: nosniff\r\n"
-                     "%s%s\r\n%s%s",
-                     status, status_text(status), date,
-                     (unsigned long)strlen(status_text(status)) + 1,
-                     status == 405 ? "Allow: GET, HEAD\r\n" : "", close,
-                     r->head ? "" : status_text(status), r->head ? "" : "\n");
+    const char *text = status_text(status);
+    if (status != 200 && status != 304)
+        return snprintf(c->head, sizeof c->head,
+                        "HTTP/1.1 %d %s\r\n"
+                        "Date: %s\r\n"
+                        "Content-Type: text/plain; charset=utf-8\r\n"
+                        "Content-Length: %lu\r\n"
+                        "X-Content-Type-Options: nosniff\r\n"
+                        "%s%s\r\n%s%s",
+                        status, text, date, (unsigned long)strlen(text) + 1,
+                        status == 405 ? "Allow: GET, HEAD\r\n" : "", close,
+                        r->head ? "" : text, r->head ? "" : "\n");
+    char name[CF_CID_STR_MAX] = "bafkqaaa";
+    if (!r->probe)
+        cf_cid_format(&r->cid, name);
+    if (status == 304)
+        return snprintf(c->head, sizeof c->head,
+                        "HTTP/1.1 304 Not Modified\r\n"
+                        "Date: %s\r\n"
+                        "Cache-Control: public, max-age=29030400, immutable\r\n"
+                        "Etag: \"%s.raw\"\r\n"
+                        "Vary: Accept\r\n"
+                        "%s\r\n",
+                        date, name, close);
+    return snprintf(c->head, sizeof c->head,
+                    "HTTP/1.1 200 OK\r\n"
+                    "Date: %s\r\n"
+                    "Content-Type: application/vnd.ipld.raw\r\n"
+                    "Content-Length: %lu\r\n"
+                    "Content-Disposition: attachment; filename=\"%s.bin\"\r\n"
+                    "Cache-Control: public, max-age=29030400, immutable\r\n"
+                    "Etag: \"%s.raw\"\r\n"
+                    "Vary: Accept\r\n"
+                    "X-Content-Type-Options: nosniff\r\n"
+                    "%s\r\n",
+                    date, (unsigned long)c->body_len, name, name, close);
+}
+
+static void respond(cf_store *s, conn *c, int status, const cf_http_req *r)
+{
+    c->body = NULL;
+    c->body_len = 0;
+    if (status == 200 && !r->probe)
+        status = load(s, c, r);
+    if (status == 200 && r->not_modified)
+        status = 304;
+    int n = format_head(c, status, r);
     if (status != 200 || r->head) {
         free(c->body);
         c->body = NULL;
@@ -583,90 +596,112 @@ static int send_all(int fd, const char *p, size_t len, uint64_t deadline,
     return CF_OK;
 }
 
+// A whole response head into head; *have counts the bytes read, which may
+// run into the body, *used those of the head.
+static int read_head(int fd, char head[CF_HTTP_HEAD_MAX], size_t *have,
+                     size_t *used, cf_http_resp *r, uint64_t deadline,
+                     const char **why)
+{
+    *have = 0;
+    for (;;) {
+        if (cf_http_response(r, head, *have, used)) {
+            *why = r->why;
+            return CF_E_HTTP;
+        }
+        if (*used)
+            return CF_OK;
+        ssize_t n = recv_some(fd, head + *have, CF_HTTP_HEAD_MAX - *have,
+                              deadline, why);
+        if (n < 0)
+            return CF_E_NET;
+        if (!n) {
+            *why = *have ? "connection closed in the response head"
+                         : "connection closed";
+            return CF_E_NET;
+        }
+        *have += (size_t)n;
+    }
+}
+
+// Whether the head announces one raw block of a size we take.
+static int check_head(const cf_http_resp *r, const char **why)
+{
+    static char msg[160];
+    if (r->status == 404) {
+        *why = "404 Not Found";
+        return CF_E_NOTFOUND;
+    }
+    if (r->status != 200) {
+        snprintf(msg, sizeof msg, "HTTP status %u", r->status);
+        *why = msg;
+        return CF_E_HTTP;
+    }
+    *why = r->coded ? "Transfer-Encoding is not supported, want Content-Length"
+           : !r->has_length ? "no Content-Length"
+           : !r->raw ? "Content-Type is not application/vnd.ipld.raw"
+                     : NULL;
+    if (*why)
+        return CF_E_HTTP;
+    if (r->length > CF_BLOCK_MAX) {
+        snprintf(msg, sizeof msg, "Content-Length %llu is over %u",
+                 (unsigned long long)r->length, (unsigned)CF_BLOCK_MAX);
+        *why = msg;
+        return CF_E_TOOBIG;
+    }
+    return CF_OK;
+}
+
+// The rest of a body of len bytes, of which buf already holds at.
+static int read_body(int fd, uint8_t *buf, size_t at, size_t len,
+                     uint64_t deadline, const char **why)
+{
+    static char msg[160];
+    while (at < len) {
+        ssize_t n = recv_some(fd, buf + at, len - at, deadline, why);
+        if (n < 0)
+            return CF_E_NET;
+        if (!n) {
+            snprintf(msg, sizeof msg,
+                     "connection closed after %lu of %lu body bytes",
+                     (unsigned long)at, (unsigned long)len);
+            *why = msg;
+            return CF_E_NET;
+        }
+        at += (size_t)n;
+    }
+    return CF_OK;
+}
+
 // One request and its response on p->fd; the body goes to f->buf. *any is
 // set once a response byte has arrived.
 static int exchange(cf_fetch *f, cf_peer *p, const char *req, size_t req_len,
                     uint64_t deadline, size_t *len, bool *any,
                     const char **why)
 {
-    static char msg[160];
+    static char head[CF_HTTP_HEAD_MAX];
+    size_t have, used;
+    cf_http_resp r;
     *any = false;
     int err = send_all(p->fd, req, req_len, deadline, why);
     if (err)
         return err;
-    static char head[CF_HTTP_HEAD_MAX];
-    size_t have = 0, used = 0;
-    cf_http_resp r;
-    for (;;) {
-        if (cf_http_response(&r, head, have, &used)) {
-            *why = r.why;
-            return CF_E_HTTP;
-        }
-        if (used)
-            break;
-        ssize_t n = recv_some(p->fd, head + have, sizeof head - have,
-                              deadline, why);
-        if (n < 0)
-            return CF_E_NET;
-        if (!n) {
-            *why = have ? "connection closed in the response head"
-                        : "connection closed";
-            return CF_E_NET;
-        }
-        have += (size_t)n;
-        *any = true;
-    }
-    if (r.status == 404) {
-        *why = "404 Not Found";
-        return CF_E_NOTFOUND;
-    }
-    if (r.status != 200) {
-        snprintf(msg, sizeof msg, "HTTP status %u", r.status);
-        *why = msg;
-        return CF_E_HTTP;
-    }
-    if (r.coded) {
-        *why = "Transfer-Encoding is not supported, want Content-Length";
-        return CF_E_HTTP;
-    }
-    if (!r.has_length) {
-        *why = "no Content-Length";
-        return CF_E_HTTP;
-    }
-    if (!r.raw) {
-        *why = "Content-Type is not application/vnd.ipld.raw";
-        return CF_E_HTTP;
-    }
-    if (r.length > CF_BLOCK_MAX) {
-        snprintf(msg, sizeof msg, "Content-Length %llu is over %u",
-                 (unsigned long long)r.length, (unsigned)CF_BLOCK_MAX);
-        *why = msg;
-        return CF_E_TOOBIG;
-    }
-    size_t body = (size_t)r.length, at = have - used;
-    if (at > body) {
+    err = read_head(p->fd, head, &have, &used, &r, deadline, why);
+    *any = have > 0;
+    if (err || (err = check_head(&r, why)))
+        return err;
+    *len = (size_t)r.length;
+    size_t at = have - used;
+    if (at > *len) {
         *why = "bytes past the body";
         return CF_E_HTTP;
     }
     memcpy(f->buf, head + used, at);
-    while (at < body) {
-        ssize_t n = recv_some(p->fd, f->buf + at, body - at, deadline, why);
-        if (n < 0)
-            return CF_E_NET;
-        if (!n) {
-            snprintf(msg, sizeof msg,
-                     "connection closed after %lu of %lu body bytes",
-                     (unsigned long)at, (unsigned long)body);
-            *why = msg;
-            return CF_E_NET;
-        }
-        at += (size_t)n;
-    }
+    if ((err = read_body(p->fd, f->buf, at, *len, deadline, why)))
+        return err;
     if (!r.keep) {
         cf_net_close(p->fd);
         p->fd = -1;
     }
-    *len = body;
     return CF_OK;
 }
 

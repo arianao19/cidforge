@@ -321,15 +321,15 @@ int os_open(const char *path, int flags, ...)
         disposition = TRUNCATE_EXISTING;
     // Share delete so a held file can be renamed over or unlinked, as on POSIX.
     // Only read-only opens reach directories, as open(dir, O_RDONLY) does.
+    DWORD attributes = FILE_ATTRIBUTE_NORMAL;
+    if (rw == O_RDONLY)
+        attributes |= FILE_FLAG_BACKUP_SEMANTICS;
+    if (flags & O_NOFOLLOW)
+        attributes |= FILE_FLAG_OPEN_REPARSE_POINT;
     HANDLE h = CreateFileW(w, access,
                            FILE_SHARE_READ | FILE_SHARE_WRITE |
                                FILE_SHARE_DELETE,
-                           NULL, disposition,
-                           FILE_ATTRIBUTE_NORMAL |
-                               (rw == O_RDONLY ? FILE_FLAG_BACKUP_SEMANTICS : 0) |
-                               (flags & O_NOFOLLOW ? FILE_FLAG_OPEN_REPARSE_POINT
-                                                   : 0),
-                           NULL);
+                           NULL, disposition, attributes, NULL);
     if (h == INVALID_HANDLE_VALUE)
         return fail_win();
     BY_HANDLE_FILE_INFORMATION info;
@@ -396,8 +396,9 @@ int os_fcntl(int fd, int cmd, ...)
             return 0;
         if (!is_socket(fd))
             return fail_errno(EINVAL);
-        return ioctlsocket((SOCKET)(intptr_t)fd, FIONBIO, &on) == 0 ? 0
-                                                                    : fail_wsa();
+        if (ioctlsocket((SOCKET)(intptr_t)fd, FIONBIO, &on) != 0)
+            return fail_wsa();
+        return 0;
     }
     if (cmd != F_SETLK) {
         va_end(args);
@@ -425,7 +426,7 @@ int os_fcntl(int fd, int cmd, ...)
 enum {
     DISPOSITION_EX = 21,
     DISPOSITION_DELETE = 0x1,
-    DISPOSITION_POSIX = 0x2, // the name goes at once, open handles keep the data
+    DISPOSITION_POSIX = 0x2, // the name goes at once, open handles stay good
     DISPOSITION_IGNORE_READONLY = 0x10
 };
 typedef struct {
