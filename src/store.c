@@ -73,6 +73,19 @@ static bool durable(int fd)
     return fsync(fd) == 0;
 }
 
+// Enough before the rename: the bytes reach the disk before the name does,
+// and the full flush in sync_dir then covers both.
+static bool ordered(int fd)
+{
+#ifdef F_BARRIERFSYNC
+    if (fcntl(fd, F_BARRIERFSYNC) == 0)
+        return true;
+    if (errno != ENOTSUP && errno != EINVAL && errno != ENOTTY)
+        return false;
+#endif
+    return durable(fd);
+}
+
 static bool sync_dir(const char *dir)
 {
 #ifdef _WIN32
@@ -141,7 +154,7 @@ static int write_file(cf_store *s, const char *dir, const char *file,
     }
     if (fd < 0)
         return CF_E_IO;
-    bool renamed = cf_write_full(fd, data, len) && durable(fd) &&
+    bool renamed = cf_write_full(fd, data, len) && ordered(fd) &&
                    rename(tmp, file) == 0;
     int error = errno;
     bool closed = close(fd) == 0;

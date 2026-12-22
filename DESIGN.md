@@ -91,10 +91,12 @@ chunks is about 4100 files.
    made; a writer that found a shard just made by another could not tell
    whether its entry was on disk. A missing shard is made again, and
    `blocks/` synced.
-4. Create `tmp/PID.SEQ` with `O_EXCL`, lock it (`F_SETLK`), write, sync
-   (`F_FULLFSYNC` on macOS, which `fsync` there does not reach).
-   If `F_FULLFSYNC` fails for any reason but lack of support, the write
-   fails: a later `fsync` could return 0 for data already lost.
+4. Create `tmp/PID.SEQ` with `O_EXCL`, lock it (`F_SETLK`), write, sync.
+   On macOS `fsync` stops at the drive's cache: `F_BARRIERFSYNC` here puts
+   the bytes on disk before the rename, and `F_FULLFSYNC` on the directory
+   in step 5 flushes both. If either fails for any reason but lack of
+   support, the write fails: a later `fsync` could return 0 for data
+   already lost.
 5. Rename it to `blocks/XY/CID`, close it, sync `blocks/XY/`. A close error
    is reported, after the sync.
 
