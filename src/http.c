@@ -1,5 +1,6 @@
 #include "http.h"
 
+#include <stdio.h>
 #include <string.h>
 
 typedef struct {
@@ -329,9 +330,7 @@ static bool not_modified(const cf_http_req *r, const req_fields *f)
     if (!r->probe) {
         char text[CF_CID_STR_MAX];
         cf_cid_format(&r->cid, text);
-        strcpy(etag, "\"");
-        strcat(etag, text);
-        strcat(etag, ".raw\"");
+        snprintf(etag, sizeof etag, "\"%s.raw\"", text);
     }
     for (unsigned i = 0; i < f->ntags; i++)
         if (tag_matches(f->tags[i], etag))
