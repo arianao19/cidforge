@@ -310,7 +310,7 @@ HTTP/2.
 CI (`.github/workflows/ci.yml`) runs the same on every push: Ubuntu and
 macOS (C11, C99, ASan+UBSan), FreeBSD, and native Windows on GitHub's
 `windows-latest` (mingw-w64 UCRT64, C11 and C99), and each fuzz harness
-for 60 s on Ubuntu. On Windows `test_cli.sh`
+for 60 s on Ubuntu. On Windows `tests/test_cli.sh`
 skips the read-only store and `/dev/full` checks and says so. Big-endian
 (s390x): not run; all multi-byte values are built and read a byte at a time.
 
