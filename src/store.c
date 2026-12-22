@@ -235,6 +235,12 @@ int cf_store_open(cf_store *s, const char *root, bool create)
                         sizeof version_text - 1);
     if (fd < 0)
         return errno == ENOENT ? CF_E_STORE : CF_E_IO;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && !S_ISREG(st.st_mode)) {
+        close(fd);
+        errno = EINVAL;
+        return CF_E_STORE;
+    }
     // One byte more than the text: a longer file is caught too.
     ssize_t n = cf_read_full(fd, (uint8_t *)text, sizeof text);
     int error = errno;
