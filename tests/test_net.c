@@ -169,7 +169,7 @@ static void port_exclusive(void)
     memset(&sin, 0, sizeof sin);
     sin.sin_family = AF_INET;
     sin.sin_port = htons((unsigned short)port);
-    sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sin.sin_addr.s_addr = htonl(0x7f000001); // 127.0.0.1
     assert(bind(thief, (struct sockaddr *)&sin, sizeof sin) < 0);
     cf_net_close(thief);
     cf_net_close(l);
