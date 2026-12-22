@@ -334,6 +334,20 @@ static void test_foreign_files(void)
     unlink(file);
     assert(!cf_store_put(&s, &a, (const uint8_t *)"hello", 5));
 
+    // A FIFO with no writer, as a block and as VERSION: opening it must not
+    // wait for one. The alarm ends the test if it does.
+    alarm(30);
+    unlink(file);
+    assert(mkfifo(file, 0600) == 0);
+    assert(cf_store_get(&s, &a, &got, &len) == CF_E_CORRUPT && !got);
+    assert(!cf_store_put(&s, &a, (const uint8_t *)"hello", 5));
+    assert(rename(at("VERSION"), at("VERSION.real")) == 0);
+    assert(mkfifo(at("VERSION"), 0600) == 0);
+    cf_store other;
+    assert(cf_store_open(&other, root, false) == CF_E_STORE);
+    assert(rename(at("VERSION.real"), at("VERSION")) == 0);
+    alarm(0);
+
     // A shard that is a link to a directory outside holding a block.
     char shard[CF_PATH_MAX];
     snprintf(shard, sizeof shard, "%s/blocks/zz", root);

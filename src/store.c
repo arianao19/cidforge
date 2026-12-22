@@ -23,6 +23,10 @@
 // not even stat a file over 2 GiB.
 typedef char cf_off_t_is_64_bits[sizeof(off_t) >= 8 ? 1 : -1];
 
+// Files of the store are opened without following a link, and without
+// waiting for a writer should one be a FIFO.
+enum { READ_FLAGS = O_RDONLY | O_NOFOLLOW | O_NONBLOCK };
+
 static const char version_text[] = "cidforge store 1\n";
 
 static bool path(char out[CF_PATH_MAX], const char *fmt, const char *a,
@@ -225,7 +229,7 @@ int cf_store_open(cf_store *s, const char *root, bool create)
     if (create && (err = make_layout(s)))
         return err;
     char text[sizeof version_text];
-    int fd = open(file, O_RDONLY | O_NOFOLLOW);
+    int fd = open(file, READ_FLAGS);
     if (fd < 0 && errno == ENOENT && create)
         return put_file(s, root, file, (const uint8_t *)version_text,
                         sizeof version_text - 1);
@@ -252,7 +256,7 @@ static int read_block(const char *file, const cf_cid *cid, uint8_t **data,
     *data = NULL;
     *len = 0;
     // A link is never followed: a block lies inside the store or nowhere.
-    int fd = open(file, O_RDONLY | O_NOFOLLOW);
+    int fd = open(file, READ_FLAGS);
     if (fd < 0)
         return errno == ENOENT ? CF_E_NOTFOUND : is_link(file) ? CF_E_STORE
                                                                 : CF_E_IO;

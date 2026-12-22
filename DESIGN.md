@@ -115,6 +115,7 @@ cannot be flushed without write access to it.
 | A file that is not a block appears under `blocks/` | never read as a block; `verify` lists it |
 | Disk full or read-only store | `add` and `block put` exit 1 when they have a block to write (blocks already present need no write); nothing half-written is visible; reads still work |
 | A symbolic link in the store | never followed: block files open with `O_NOFOLLOW`; `verify` reports links in `blocks/` and does not sweep a `tmp/` that is one |
+| A FIFO in the place of a block or `VERSION` | opened with `O_NONBLOCK`, so no reader waits on it; not a block, or not a store |
 | Two writers add the same block | each writes its own temp file; both renames give the same content |
 
 Temp files left by a crash are ignored by every reader. `verify` (of the
