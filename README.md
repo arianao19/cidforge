@@ -283,8 +283,10 @@ HTTP/2.
 - Import memory: one chunk plus 174 links per tree level.
 - A file node whose child holds 0 bytes is refused, so the work of reading
   a DAG stays proportional to the bytes it yields. Kubo never writes one.
-- Work for `verify CID` and `cat` grows with the file size the DAG declares;
-  a DAG that links one subtree many times is read that many times.
+- Work for `verify CID`, `cat` and `fetch` grows with the file size the DAG
+  declares; a DAG that links one subtree many times is read that many times.
+  A few dozen small blocks can so keep them busy for hours, in bounded
+  memory: interrupt them, and take CIDs only from people you trust.
 - UnixFS fields must be in ascending order with blocksizes unpacked, as
   Kubo writes them; unknown fields are refused. File nodes need a filesize
   that counts their inline data, and links with empty names. dag-pb links
