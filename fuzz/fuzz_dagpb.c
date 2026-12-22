@@ -1,7 +1,7 @@
 // dag-pb nodes: only the canonical form decodes, so a decoded node encodes
 // back to the input, and every link and the data lie inside it.
 
-#include "../dagpb.h"
+#include "dagpb.h"
 #include "fuzz.h"
 
 #include <string.h>

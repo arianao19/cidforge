@@ -1,7 +1,7 @@
 // cf_varint_get under each limit: a decoded varint is minimal, so writing
 // it back gives the bytes read.
 
-#include "../cid.h"
+#include "cid.h"
 #include "fuzz.h"
 
 #include <string.h>

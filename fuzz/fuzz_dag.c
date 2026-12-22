@@ -8,7 +8,7 @@
 // Checks: the walk ends with a known error, frees every block (ASan), on
 // success yields exactly the size it reports, and never yields more.
 
-#include "../dag.c" // so cf_store_get below is the one it calls
+#include "dag.c" // so cf_store_get below is the one it calls
 #include "fuzz.h"
 
 #include <string.h>

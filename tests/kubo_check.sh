@@ -4,7 +4,7 @@
 # input (the vectors in test_import.c) and compares it with cidforge add.
 # Reverse: every block cidforge wrote goes into an empty Kubo repo with
 # `ipfs block put`; the CIDs must match and `ipfs cat` must give the input.
-# Usage: sh kubo_check.sh   (run make cidforge gen first)
+# Usage: sh tests/kubo_check.sh   (run make cidforge tests/gen first)
 set -eu
 
 KUBO=${KUBO:-ipfs/kubo:v0.43.2}
@@ -33,7 +33,7 @@ EOF
 n=0
 while read -r seed size chunk links; do
     n=$((n + 1))
-    ./gen "$seed" "$size" >"$work/in$n"
+    tests/gen "$seed" "$size" >"$work/in$n"
 done <"$work/cases"
 
 cat >"$work/run.sh" <<'EOF'

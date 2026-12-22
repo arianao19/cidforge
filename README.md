@@ -200,7 +200,7 @@ to loopback by default. Reach a peer over SSH (`ssh -L`) or WireGuard for
 privacy. There is no TLS client: an `https://` gateway needs a local
 TLS-terminating proxy or tunnel that `fetch` can reach over plain HTTP.
 
-Limits, in `http.h` and `net.h`:
+Limits, in `src/http.h` and `src/net.h`:
 
 - request or response head: 8192 bytes; header fields: 32 in a request,
   64 in a response;
@@ -223,11 +223,11 @@ pipeline would not help until store writes overlap, so there are none.
 
 ## Compatibility with Kubo
 
-`kubo_check.sh` runs Kubo 0.43.2 (`ipfs/kubo:v0.43.2`, image id
+`tests/kubo_check.sh` runs Kubo 0.43.2 (`ipfs/kubo:v0.43.2`, image id
 `sha256:31b965f24ee4`) in Docker and checks both ways:
 
 - forward: Kubo's root CIDs for the test inputs equal cidforge's. The
-  inputs are made by `gen SEED SIZE` from a fixed seed; `test_import.c`
+  inputs are made by `tests/gen SEED SIZE` from a fixed seed; `tests/test_import.c`
   holds Kubo's CIDs and rebuilds the inputs, so no large file is committed;
 - reverse: every block cidforge wrote goes into an empty Kubo repository
   with `ipfs block put`; Kubo derives the same CIDs, and `ipfs cat` of each
@@ -254,7 +254,7 @@ Results on 2026-12-19, all equal:
 
 Reverse: 811 blocks put, 10 files read back identically. CIDv0: 178 blocks.
 
-`kubo_net.sh` runs the same image with its gateway and checks the network
+`tests/kubo_net.sh` runs the same image with its gateway and checks the network
 both ways, on 2026-12-19:
 
 - `cidforge fetch` from Kubo's gateway (port 8080, `?format=raw`): files of
@@ -318,19 +318,19 @@ skips the read-only store and `/dev/full` checks and says so. Big-endian
 
 | File | What |
 |---|---|
-| `cid.c`, `cid.h` | varint, multihash, CIDs, base32, base58 (CIDv0), error codes, limits |
-| `sha256.c`, `sha256.h` | SHA-256 |
-| `dagpb.c`, `dagpb.h` | dag-pb and UnixFS encode and decode |
-| `import.c`, `import.h` | chunker and balanced DAG builder |
-| `store.c`, `store.h` | block store |
-| `dag.c`, `dag.h` | file DAG reader for `cat` and `verify` |
-| `http.c`, `http.h` | HTTP request and response head parsers |
-| `net.c`, `net.h` | sockets, `serve` and `fetch` |
-| `cidforge.c` | the command |
-| `os.h`, `os_win.c` | POSIX calls and sockets on Windows |
-| `test_*.c`, `test_cli.sh` | tests; `gen.c`, `testgen.h` make the test inputs; `test_peer.c` plays peers that lie |
+| `src/cid.c`, `src/cid.h` | varint, multihash, CIDs, base32, base58 (CIDv0), error codes, limits |
+| `src/sha256.c`, `src/sha256.h` | SHA-256 |
+| `src/dagpb.c`, `src/dagpb.h` | dag-pb and UnixFS encode and decode |
+| `src/import.c`, `src/import.h` | chunker and balanced DAG builder |
+| `src/store.c`, `src/store.h` | block store |
+| `src/dag.c`, `src/dag.h` | file DAG reader for `cat` and `verify` |
+| `src/http.c`, `src/http.h` | HTTP request and response head parsers |
+| `src/net.c`, `src/net.h` | sockets, `serve` and `fetch` |
+| `src/cidforge.c` | the command |
+| `src/os.h`, `src/os_win.c` | POSIX calls and sockets on Windows |
+| `tests/test_*.c`, `tests/test_cli.sh` | tests; `tests/gen.c`, `tests/testgen.h` make the test inputs; `tests/test_peer.c` plays peers that lie |
 | `fuzz/` | libFuzzer harnesses, their seed corpora, `standalone.c` to replay them without libFuzzer |
-| `kubo_check.sh`, `kubo_net.sh` | the Kubo comparisons, formats and network (need Docker; not in `make test`) |
+| `tests/kubo_check.sh`, `tests/kubo_net.sh` | the Kubo comparisons, formats and network (need Docker; not in `make test`) |
 
 See [DESIGN.md](DESIGN.md) for the on-disk layout and the failure model.
 

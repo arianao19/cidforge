@@ -2,7 +2,7 @@
 // limit, and the same answer from the head alone as from it with more bytes
 // after it.
 
-#include "../http.h"
+#include "http.h"
 #include "fuzz.h"
 
 #include <string.h>

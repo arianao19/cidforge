@@ -1,7 +1,7 @@
 // Binary CIDs: one decoded writes back to the input, and its text form
 // parses to the same CID.
 
-#include "../cid.h"
+#include "cid.h"
 #include "fuzz.h"
 
 #include <string.h>

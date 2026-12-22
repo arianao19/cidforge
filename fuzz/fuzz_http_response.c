@@ -2,7 +2,7 @@
 // CRLF CRLF within the limit, and the same answer from the head alone as
 // from it with the body after it.
 
-#include "../http.h"
+#include "http.h"
 #include "fuzz.h"
 
 #include <string.h>

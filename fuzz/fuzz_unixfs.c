@@ -2,7 +2,7 @@
 // come first in ascending order, so written back they are a prefix of the
 // input; the skipped fields follow them.
 
-#include "../dagpb.h"
+#include "dagpb.h"
 #include "fuzz.h"
 
 #include <string.h>

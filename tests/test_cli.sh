@@ -1,6 +1,6 @@
 #!/bin/sh
 # The cidforge command line against a real store. Expected CIDs are Kubo's
-# (see test_import.c). Run by make test, from the source directory.
+# (see test_import.c). Run by make test, from the top directory.
 set -eu
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/cidforge-cli.XXXXXX")
@@ -51,11 +51,11 @@ one=bafkreigpvygueshxcqxxwf7ye3gxuumsqdrrev3wsduvpaynepopgwr774
 leaf=bafkreiguxnxxlhspokdwjxhsn2enlnng7g6vnbh33sbx7f5qkm2jqpu2ly
 two=bafybeiakbxiagprelr65u75xrdgxoabj3a2ltpjofqwbfsi2wnlhy2h2bq
 big=bafybeicnwesctnkqagfdnci2ynlpplbuv3ksgpqshbysnrv2xzgpji77dy
-./gen 1 0 >"$work/empty"
-./gen 1 1 >"$work/one"
-./gen 1 262144 >"$work/leaf"
-./gen 1 262145 >"$work/two"
-./gen 5 3145729 >"$work/big"
+tests/gen 1 0 >"$work/empty"
+tests/gen 1 1 >"$work/one"
+tests/gen 1 262144 >"$work/leaf"
+tests/gen 1 262145 >"$work/two"
+tests/gen 5 3145729 >"$work/big"
 
 # Usage errors: 2.
 rc 2 ./cidforge
@@ -99,7 +99,7 @@ cf block get "$leaf" | cmp - "$work/leaf"
 printf 'not dag-pb' >"$work/junk"
 rc 3 cf block put --codec dag-pb "$work/junk"
 rc 4 cf block get bafkreidwyr2qhgawv3feo3jpzc7ryriknqkjfmvegclzrc6lgbi6c5dtha
-./gen 9 2097153 >"$work/huge"
+tests/gen 9 2097153 >"$work/huge"
 rc 1 cf block put "$work/huge"
 grep -q 'over a size limit' "$work/err"
 
@@ -107,7 +107,7 @@ grep -q 'over a size limit' "$work/err"
 printf '\012\011\010\002\022\003\135\153\264\030\003' >"$work/v0"
 test "$(cf block put --codec dag-pb "$work/v0")" = \
     bafybeidogvmwx3p55qmdfjfh4aidkt75p3agxh446mye5nxspujyygdgoe
-./gen 1 3 >"$work/three"
+tests/gen 1 3 >"$work/three"
 cf cat QmVkrjoC6GKcyTTjtnVsCshp8VF9KHHzW71RtwVD2E3sxt | cmp - "$work/three"
 # A directory is not a file.
 printf '\012\002\010\001' >"$work/dir"
@@ -253,7 +253,7 @@ rc 2 cf fetch --peer 127.0.0.1:1 not-a-cid
 rc 1 ./cidforge --store "$work/no-store" serve --listen 127.0.0.1:0
 grep -q 'no store at' "$work/err"
 
-./gen 2 50000000 >"$work/fifty"
+tests/gen 2 50000000 >"$work/fifty"
 fifty=bafybeigsmk7xvouicp7p552d53lbv43azvj4oazewc4rhy6mtgma7vhxka
 test "$(cf add "$work/fifty")" = "$fifty"
 start serve ./cidforge --store "$store" serve --listen 127.0.0.1:0
@@ -287,21 +287,21 @@ rc 0 get --timeout 5 --peer 127.0.0.1:1 --peer "$honest" "$two"
 grep -q '127.0.0.1:1: .*: connect: ' "$work/err"
 
 # Peers that lie, each before an honest one, then alone.
-start lie_wrong ./test_peer wrong
+start lie_wrong tests/test_peer wrong
 wrong=$port
-start lie_type ./test_peer type
+start lie_type tests/test_peer type
 type=$port
-start lie_big ./test_peer big
+start lie_big tests/test_peer big
 big_peer=$port
-start lie_length ./test_peer length
+start lie_length tests/test_peer length
 length=$port
-start lie_chunked ./test_peer chunked
+start lie_chunked tests/test_peer chunked
 chunked=$port
-start lie_drop ./test_peer drop
+start lie_drop tests/test_peer drop
 drop=$port
-start lie_slow ./test_peer slow
+start lie_slow tests/test_peer slow
 slow=$port
-start lie_missing ./test_peer missing
+start lie_missing tests/test_peer missing
 missing=$port
 liar() {
     mode=$1 alone=$2 why=$3

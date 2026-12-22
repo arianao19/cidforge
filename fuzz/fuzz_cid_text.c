@@ -1,7 +1,7 @@
 // CID text, base32 lower and base58btc: one text per CID, so a parsed CID
 // formats back to the input, and the text it formats to parses to it.
 
-#include "../cid.h"
+#include "cid.h"
 #include "fuzz.h"
 
 #include <string.h>

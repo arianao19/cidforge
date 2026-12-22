@@ -6,7 +6,7 @@
 #    file from cidforge serve, ipfs block put must derive the same CID, and
 #    ipfs cat must give the input. curl checks the headers on the host.
 # The container is removed on exit; the image is left to the caller.
-# Usage: sh kubo_net.sh   (run make cidforge gen first; needs curl)
+# Usage: sh tests/kubo_net.sh   (run make cidforge tests/gen first; needs curl)
 set -eu
 
 KUBO=${KUBO:-ipfs/kubo:v0.43.2}
@@ -35,7 +35,7 @@ EOF
 n=0
 while read -r seed size; do
     n=$((n + 1))
-    ./gen "$seed" "$size" >"$work/in$n"
+    tests/gen "$seed" "$size" >"$work/in$n"
 done <"$work/cases"
 
 docker run -d --name "$name" -p 127.0.0.1::8080 --entrypoint sh "$KUBO" -c '

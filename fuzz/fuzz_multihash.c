@@ -1,7 +1,7 @@
 // A sha2-256 multihash, read bare (CIDv0) and inside a CIDv1 raw prefix:
 // what decodes encodes back to the same bytes.
 
-#include "../cid.h"
+#include "cid.h"
 #include "fuzz.h"
 
 #include <string.h>

@@ -6,79 +6,70 @@ STD ?= -std=c11
 # system ones. BSD make expands the nested name too.
 LDLIBS_Windows_NT = -static -lws2_32
 LDLIBS ?= $(LDLIBS_$(OS))
-CFLAGS = -O2 $(STD) -Wall -Wextra -Wpedantic $(WERROR) -D_FILE_OFFSET_BITS=64 $(CPPFLAGS)
+CFLAGS = -O2 $(STD) -Wall -Wextra -Wpedantic $(WERROR) -Isrc -D_FILE_OFFSET_BITS=64 $(CPPFLAGS)
 
-# test_net includes net.c itself.
-SRC_BASE = cid.c sha256.c dagpb.c import.c store.c dag.c http.c os_win.c
-SRC = $(SRC_BASE) net.c
-HDR = cid.h sha256.h dagpb.h import.h store.h dag.h http.h net.h os.h
-TESTS = test_cid test_dagpb test_import test_depth test_store test_fuzz test_http test_net
+OBJ = src/cid.o src/sha256.o src/dagpb.o src/import.o src/store.o src/dag.o \
+	src/http.o src/os_win.o src/net.o
+HDR = src/cid.h src/sha256.h src/dagpb.h src/import.h src/store.h src/dag.h \
+	src/http.h src/net.h src/os.h
+
+# Each is tests/NAME.c linked with the library. gen makes test inputs;
+# test_peer is a peer that lies, for test_cli.sh.
+TESTS = tests/test_cid tests/test_dagpb tests/test_import tests/test_store \
+	tests/test_fuzz tests/test_http tests/gen tests/test_peer
 
 # fuzz/fuzz_NAME.c with seeds in fuzz/corpus/NAME. fuzz_dag brings its own
 # cf_store_get and includes dag.c, so no harness links store.c.
 FUZZ = varint multihash cid_bin cid_text dagpb unixfs http_request http_response dag
-FUZZ_SRC = cid.c sha256.c dagpb.c http.c
+FUZZ_SRC = src/cid.c src/sha256.c src/dagpb.c src/http.c
+FUZZ_OBJ = $(FUZZ_SRC:.c=.o)
 FUZZ_CC = clang
-FUZZ_FLAGS = -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all
+FUZZ_FLAGS = -Isrc -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all
 FUZZ_TIME = 60
 
-cidforge: cidforge.c $(SRC) $(HDR)
-	$(CC) $(CFLAGS) -o $@ cidforge.c $(SRC) $(LDLIBS)
+cidforge: src/cidforge.o $(OBJ)
+	$(CC) $(CFLAGS) -o $@ src/cidforge.o $(OBJ) $(LDLIBS)
 
-# A peer that lies, for test_cli.sh.
-test_peer: test_peer.c $(SRC) $(HDR)
-	$(CC) $(CFLAGS) -o $@ test_peer.c $(SRC) $(LDLIBS)
+.SUFFIXES: .c .o
+.c.o:
+	$(CC) $(CFLAGS) -c -o $@ $<
 
-gen: gen.c testgen.h
-	$(CC) $(CFLAGS) -o $@ gen.c $(LDLIBS)
+src/cidforge.o $(OBJ): $(HDR)
 
-test_cid: test_cid.c $(SRC) $(HDR)
-	$(CC) $(CFLAGS) -o $@ test_cid.c $(SRC) $(LDLIBS)
-
-test_dagpb: test_dagpb.c $(SRC) $(HDR)
-	$(CC) $(CFLAGS) -o $@ test_dagpb.c $(SRC) $(LDLIBS)
-
-test_import: test_import.c testgen.h $(SRC) $(HDR)
-	$(CC) $(CFLAGS) -o $@ test_import.c $(SRC) $(LDLIBS)
+$(TESTS): $(TESTS:=.c) tests/testdir.h tests/testgen.h $(OBJ)
+	$(CC) $(CFLAGS) -o $@ $@.c $(OBJ) $(LDLIBS)
 
 # A small depth limit, so the import's check of it runs in a few bytes.
-test_depth: test_depth.c $(SRC) $(HDR)
-	$(CC) $(CFLAGS) -DCF_DEPTH_MAX=3 -o $@ test_depth.c $(SRC) $(LDLIBS)
+# Compiled from source: the objects have the real limit.
+tests/test_depth: tests/test_depth.c $(OBJ)
+	$(CC) $(CFLAGS) -DCF_DEPTH_MAX=3 -o $@ tests/test_depth.c $(OBJ:.o=.c) $(LDLIBS)
 
-test_store: test_store.c testdir.h $(SRC) $(HDR)
-	$(CC) $(CFLAGS) -o $@ test_store.c $(SRC) $(LDLIBS)
-
-test_fuzz: test_fuzz.c testdir.h $(SRC) $(HDR)
-	$(CC) $(CFLAGS) -o $@ test_fuzz.c $(SRC) $(LDLIBS)
-
-test_http: test_http.c $(SRC) $(HDR)
-	$(CC) $(CFLAGS) -o $@ test_http.c $(SRC) $(LDLIBS)
-
-test_net: test_net.c $(SRC) $(HDR)
-	$(CC) $(CFLAGS) -o $@ test_net.c $(SRC_BASE) $(LDLIBS)
+# Includes net.c itself, so links the rest.
+tests/test_net: tests/test_net.c $(OBJ)
+	$(CC) $(CFLAGS) -o $@ tests/test_net.c $(OBJ:src/net.o=) $(LDLIBS)
 
 .PHONY: test clean fuzz fuzz-run fuzz-replay
-test: cidforge gen test_peer $(TESTS) fuzz-replay
-	./test_cid
-	./test_dagpb
-	./test_import
-	./test_depth
-	./test_store
-	./test_fuzz
-	./test_http
-	./test_net
-	sh ./test_cli.sh
+test: cidforge $(TESTS) tests/test_depth tests/test_net fuzz-replay
+	./tests/test_cid
+	./tests/test_dagpb
+	./tests/test_import
+	./tests/test_depth
+	./tests/test_store
+	./tests/test_fuzz
+	./tests/test_http
+	./tests/test_net
+	sh tests/test_cli.sh
 
 # Each harness as a plain program that replays its corpus: any compiler.
-fuzz-replay: $(FUZZ_SRC) dag.c $(HDR) fuzz/fuzz.h fuzz/standalone.c
+fuzz-replay: $(FUZZ_OBJ) src/dag.c $(HDR) fuzz/fuzz.h fuzz/standalone.c
 	for h in $(FUZZ); do \
-		$(CC) $(CFLAGS) -o fuzz/replay_$$h fuzz/standalone.c fuzz/fuzz_$$h.c $(FUZZ_SRC) $(LDLIBS) && \
+		$(CC) $(CFLAGS) -o fuzz/replay_$$h fuzz/standalone.c fuzz/fuzz_$$h.c $(FUZZ_OBJ) $(LDLIBS) && \
 		./fuzz/replay_$$h fuzz/corpus/$$h/* || exit 1; \
 	done
 
 # libFuzzer builds; fuzz-run runs each for FUZZ_TIME seconds on a copy of
 # its corpus, leaving any crash as fuzz/crash-NAME-*.
-fuzz: $(FUZZ_SRC) dag.c $(HDR) fuzz/fuzz.h
+fuzz: $(FUZZ_SRC) src/dag.c $(HDR) fuzz/fuzz.h
 	for h in $(FUZZ); do \
 		$(FUZZ_CC) $(FUZZ_FLAGS) -o fuzz/fuzz_$$h fuzz/fuzz_$$h.c $(FUZZ_SRC) || exit 1; \
 	done
@@ -91,7 +82,7 @@ fuzz-run: fuzz
 	done
 
 clean:
-	rm -f cidforge gen test_peer $(TESTS)
-	rm -f *.exe fuzz/*.exe
-	rm -rf *.dSYM fuzz/work fuzz/*.dSYM
+	rm -f cidforge src/*.o $(TESTS) tests/test_depth tests/test_net
+	rm -f *.exe tests/*.exe fuzz/*.exe
+	rm -rf *.dSYM tests/*.dSYM fuzz/work fuzz/*.dSYM
 	for h in $(FUZZ); do rm -f fuzz/fuzz_$$h fuzz/replay_$$h; done
