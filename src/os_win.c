@@ -469,15 +469,51 @@ int os_unlink(const char *path)
     return ok ? 0 : fail_errno(win_errno(error));
 }
 
+// FileRenameInfoEx (Windows 10 1607+), spelled out like the above; the
+// layout is FILE_RENAME_INFO's.
+enum { RENAME_EX = 22, RENAME_REPLACE = 0x1, RENAME_POSIX = 0x2 };
+typedef struct {
+    DWORD flags;
+    HANDLE root;
+    DWORD name_bytes; // without the NUL
+    wchar_t name[WPATH];
+} RenameEx;
+
+// Replaces a file others have open; they keep the old one.
+static bool rename_posix(const wchar_t *from, const wchar_t *to)
+{
+    HANDLE h = CreateFileW(from, DELETE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE |
+                               FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING,
+                           FILE_FLAG_OPEN_REPARSE_POINT |
+                               FILE_FLAG_WRITE_THROUGH,
+                           NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    RenameEx ex;
+    memset(&ex, 0, sizeof ex);
+    ex.flags = RENAME_REPLACE | RENAME_POSIX;
+    ex.name_bytes = (DWORD)(wcslen(to) * sizeof *to);
+    wcscpy(ex.name, to);
+    BOOL ok = SetFileInformationByHandle(
+        h, (FILE_INFO_BY_HANDLE_CLASS)RENAME_EX, &ex, sizeof ex);
+    CloseHandle(h);
+    return ok;
+}
+
 int os_rename(const char *from, const char *to)
 {
     wchar_t a[WPATH], b[WPATH];
     if (!wpath(from, a) || !wpath(to, b))
         return -1;
-    return MoveFileExW(a, b,
-                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
-               ? 0
-               : fail_win();
+    if (MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        return 0;
+    DWORD error = GetLastError();
+    // Denied, among other reasons, when someone has the target open.
+    if (error == ERROR_ACCESS_DENIED && rename_posix(a, b))
+        return 0;
+    return fail_errno(win_errno(error));
 }
 
 int os_mkdir(const char *path, unsigned mode)

@@ -100,7 +100,8 @@ chunks is about 4100 files.
 5. Rename it to `blocks/XY/CID`, close it, sync `blocks/XY/`. A close error
    is reported, after the sync.
 
-On Windows the rename is `MoveFileExW` with `MOVEFILE_WRITE_THROUGH`, and
+On Windows the rename is `MoveFileExW` with `MOVEFILE_WRITE_THROUGH`, or,
+when a reader has the target open, a write-through POSIX rename, and
 directories are not synced: NTFS journals the rename, and a directory
 cannot be flushed without write access to it.
 
