@@ -153,10 +153,15 @@ static int worse(int a, int b)
     return rank[b] > rank[a] ? b : a;
 }
 
+// name may be a stranger's file name: nothing in it reaches the terminal as
+// a control sequence or a line of its own.
 static void report(void *ctx, const char *name, int err)
 {
     int *worst = ctx;
-    printf("%s: %s\n", name, reason(err));
+    const char *why = reason(err);
+    for (; *name; name++)
+        putchar(*name >= 0x20 && *name <= 0x7e ? *name : '?');
+    printf(": %s\n", why);
     *worst = worse(*worst, err == CF_E_STORE ? EXIT_BAD : exit_code(err));
 }
 

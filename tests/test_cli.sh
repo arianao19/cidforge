@@ -169,6 +169,13 @@ printf 'x' >"$store/blocks/stray"
 rc 3 cf verify
 grep -q '^blocks/stray: ' "$work/out"
 rm "$store/blocks/stray"
+if ! $windows; then # no control bytes in names there
+    stray=$(printf 'a\033[2Jb\nc')
+    printf 'x' >"$store/blocks/$stray"
+    rc 3 cf verify
+    grep -q '^blocks/a?\[2Jb?c: ' "$work/out"
+    rm "$store/blocks/$stray"
+fi
 
 # A read-only store still reads and verifies; adding new data fails.
 if $windows; then
