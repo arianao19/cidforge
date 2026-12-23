@@ -213,6 +213,7 @@ fi
 # Output that cannot be written is an error (Linux has /dev/full). MSYS2's
 # /dev/full exists only inside its shell; a native program sees a plain file.
 if ! $windows && [ -w /dev/full ]; then
+    rc 1 sh -c "./cidforge --help >/dev/full"
     rc 1 sh -c "./cidforge --store '$store' add '$work/one' >/dev/full"
     rc 1 sh -c "./cidforge --store '$store' block put '$work/one' >/dev/full"
     rc 1 sh -c "./cidforge --store '$store' cat '$two' >/dev/full"

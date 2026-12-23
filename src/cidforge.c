@@ -484,7 +484,7 @@ int main(int argc, char **argv)
     int i = 1;
     if (i < argc && (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help"))) {
         fputs(usage_text, stdout);
-        return EXIT_OK;
+        return flush_stdout(EXIT_OK);
     }
     if (i + 1 < argc && !strcmp(argv[i], "--store")) {
         root = argv[i + 1];
