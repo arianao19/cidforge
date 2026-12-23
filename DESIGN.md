@@ -234,7 +234,9 @@ kept connection that fails before any response byte is retried once on a
 new connection: the peer may have closed it while idle. The connect, and then
 each whole response, must each finish within `--timeout`; the clock is
 read before every socket call, so a peer that always has a little data
-ready cannot stretch a response. Name resolution is outside the timeout.
+ready cannot stretch a response. A name with several addresses shares the
+connect's time among them, so one that never answers leaves time for the
+next. Name resolution is outside the timeout.
 
 | Peer event | Result |
 |---|---|

@@ -77,6 +77,36 @@ static void client_deadline(void)
     cf_net_close(b);
 }
 
+// An address that never answers leaves time for the next one. 192.0.2.1 is
+// reserved for documentation (RFC 5737): where the network refuses it at
+// once, this passes without waiting.
+static void dial_next_address(void)
+{
+    unsigned port;
+    const char *why = "";
+    int l = cf_net_listen("127.0.0.1:0", &port, &why);
+    assert(l >= 0);
+    static const uint32_t hosts[2] = {0xc0000201, 0x7f000001};
+    struct sockaddr_in sin[2];
+    struct addrinfo ai[2];
+    memset(sin, 0, sizeof sin);
+    memset(ai, 0, sizeof ai);
+    for (int i = 0; i < 2; i++) {
+        sin[i].sin_family = AF_INET;
+        sin[i].sin_port = htons((unsigned short)port);
+        sin[i].sin_addr.s_addr = htonl(hosts[i]);
+        ai[i].ai_family = AF_INET;
+        ai[i].ai_socktype = SOCK_STREAM;
+        ai[i].ai_addr = (struct sockaddr *)&sin[i];
+        ai[i].ai_addrlen = sizeof sin[i];
+    }
+    ai[0].ai_next = &ai[1];
+    int fd = dial_any(ai, cf_now_ms() + 1000, &why);
+    assert(fd >= 0);
+    cf_net_close(fd);
+    cf_net_close(l);
+}
+
 // A connection whose deadline passed while others in the same batch were
 // served is dropped, not served.
 static void expired_dropped(void)
@@ -182,6 +212,7 @@ int main(void)
     respond_deadline();
     fault_count();
     client_deadline();
+    dial_next_address();
     expired_dropped();
     accept_pause();
     puts("test_net: ok");

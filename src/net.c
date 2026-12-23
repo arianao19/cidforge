@@ -502,29 +502,34 @@ int cf_serve(cf_store *s, int listener)
 
 // ---- client ----
 
-// A connected socket to addr, trying each address until the deadline.
-static int dial(const char *addr, uint64_t deadline, const char **why)
+// A connected socket to one of the addresses in list, tried in order. Each
+// gets an equal share of the time left: one that never answers must not use
+// up the time of the next.
+static int dial_any(const struct addrinfo *list, uint64_t deadline,
+                    const char **why)
 {
-    struct addrinfo *list;
-    if (resolve(addr, false, &list, why))
-        return -1;
-    int fd = -1;
+    unsigned left = 0;
+    for (const struct addrinfo *ai = list; ai; ai = ai->ai_next)
+        left++;
     *why = "no address";
-    for (struct addrinfo *ai = list; ai; ai = ai->ai_next) {
-        fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+    for (const struct addrinfo *ai = list; ai; ai = ai->ai_next, left--) {
+        int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (fd < 0) {
             *why = strerror(errno);
             continue;
         }
         if (!prepare(fd)) {
             if (!connect(fd, ai->ai_addr, (socklen_t)ai->ai_addrlen))
-                break;
+                return fd;
             if (errno == EINPROGRESS) {
-                int w = wait_fd(fd, true, deadline), err = 0;
+                uint64_t now = cf_now_ms(), until = deadline;
+                if (now < deadline)
+                    until = now + (deadline - now) / left;
+                int w = wait_fd(fd, true, until), err = 0;
                 socklen_t len = sizeof err;
                 if (w > 0 && !getsockopt(fd, SOL_SOCKET, SO_ERROR,
                                          (void *)&err, &len) && !err)
-                    break;
+                    return fd;
                 *why = !w ? "timed out" : strerror(w < 0 || !err ? errno : err);
             } else {
                 *why = strerror(errno);
@@ -533,8 +538,16 @@ static int dial(const char *addr, uint64_t deadline, const char **why)
             *why = strerror(errno);
         }
         close(fd);
-        fd = -1;
     }
+    return -1;
+}
+
+static int dial(const char *addr, uint64_t deadline, const char **why)
+{
+    struct addrinfo *list;
+    if (resolve(addr, false, &list, why))
+        return -1;
+    int fd = dial_any(list, deadline, why);
     freeaddrinfo(list);
     return fd;
 }
