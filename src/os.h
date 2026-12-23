@@ -83,7 +83,7 @@ int os_lstat(const char *path, struct os_stat *st);
 #endif
 
 enum { F_GETFL = 3, F_SETFL = 4, F_SETLK = 6 };
-enum { F_RDLCK = 1, F_UNLCK = 2, F_WRLCK = 3 };
+enum { F_WRLCK = 3 };
 struct flock {
     short l_type, l_whence;
     off_t l_start, l_len;
@@ -119,7 +119,7 @@ int os_close(int fd);
 ssize_t os_read(int fd, void *buf, size_t len);
 ssize_t os_write(int fd, const void *buf, size_t len);
 int os_fsync(int fd);
-// F_SETLK with whole-file locks; F_GETFL and F_SETFL with O_NONBLOCK on
+// F_SETLK with whole-file write locks; F_GETFL and F_SETFL with O_NONBLOCK on
 // sockets.
 int os_fcntl(int fd, int cmd, ...);
 int os_unlink(const char *path);

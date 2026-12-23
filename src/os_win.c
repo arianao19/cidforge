@@ -310,15 +310,10 @@ int os_open(const char *path, int flags, ...)
         access |= GENERIC_READ;
     if (rw != O_RDONLY)
         access |= GENERIC_WRITE;
-    DWORD disposition = OPEN_EXISTING;
-    if ((flags & O_CREAT) && (flags & O_EXCL))
-        disposition = CREATE_NEW;
-    else if ((flags & O_CREAT) && (flags & O_TRUNC))
-        disposition = CREATE_ALWAYS;
-    else if (flags & O_CREAT)
-        disposition = OPEN_ALWAYS;
-    else if (flags & O_TRUNC)
-        disposition = TRUNCATE_EXISTING;
+    // A file is made new or opened as it is, never truncated.
+    if ((flags & O_TRUNC) || !(flags & O_CREAT) != !(flags & O_EXCL))
+        return fail_errno(EINVAL);
+    DWORD disposition = flags & O_CREAT ? CREATE_NEW : OPEN_EXISTING;
     // Share delete so a held file can be renamed over or unlinked, as on POSIX.
     // Only read-only opens reach directories, as open(dir, O_RDONLY) does.
     DWORD attributes = FILE_ATTRIBUTE_NORMAL;
@@ -411,15 +406,12 @@ int os_fcntl(int fd, int cmd, ...)
     at.Offset = (DWORD)LOCK_OFFSET;
     at.OffsetHigh = (DWORD)(LOCK_OFFSET >> 32);
     HANDLE h = handle_of(fd);
-    // Only whole-file locks are used; they become the lock byte.
-    if (!lock || lock->l_start || lock->l_len || lock->l_whence != SEEK_SET)
+    // Only whole-file write locks are used; they become the lock byte.
+    if (!lock || lock->l_type != F_WRLCK || lock->l_start || lock->l_len ||
+        lock->l_whence != SEEK_SET)
         return fail_errno(EINVAL);
-    if (lock->l_type == F_UNLCK)
-        return UnlockFileEx(h, 0, 1, 0, &at) ? 0 : fail_win();
-    DWORD flags = LOCKFILE_FAIL_IMMEDIATELY;
-    if (lock->l_type == F_WRLCK)
-        flags |= LOCKFILE_EXCLUSIVE_LOCK;
-    return LockFileEx(h, flags, 0, 1, 0, &at) ? 0 : fail_win();
+    return LockFileEx(h, LOCKFILE_FAIL_IMMEDIATELY | LOCKFILE_EXCLUSIVE_LOCK,
+                      0, 1, 0, &at) ? 0 : fail_win();
 }
 
 // FileDispositionInfoEx (Windows 10 1607+), spelled out: older headers lack it.
