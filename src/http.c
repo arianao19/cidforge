@@ -46,33 +46,27 @@ static span trim(const char *p, size_t len) // optional whitespace
     return (span){p, len};
 }
 
-// The element after *at in a comma-separated list, trimmed and without its
-// parameters (after ';'). Empty elements are skipped (RFC 9110 5.6.1).
-static bool next_elem(span list, size_t *at, span *out)
+// Moves what is before the next sep, or all that is left, from *rest to
+// *part, and drops the sep. False when nothing is left.
+static bool cut(span *rest, char sep, span *part)
 {
-    while (*at < list.len) {
-        size_t start = *at, end;
-        while (*at < list.len && list.p[*at] != ',')
-            (*at)++;
-        end = *at;
-        if (*at < list.len)
-            (*at)++;
-        const char *semi = memchr(list.p + start, ';', end - start);
-        if (semi)
-            end = (size_t)(semi - list.p);
-        *out = trim(list.p + start, end - start);
-        if (out->len)
-            return true;
-    }
-    return false;
+    if (!rest->len)
+        return false;
+    const char *at = memchr(rest->p, sep, rest->len);
+    *part = (span){rest->p, at ? (size_t)(at - rest->p) : rest->len};
+    size_t used = part->len + (at != NULL);
+    rest->p += used;
+    rest->len -= used;
+    return true;
 }
 
+// lit is an element of the comma-separated list, parameters (after ';')
+// aside.
 static bool has_elem(span list, const char *lit)
 {
-    size_t at = 0;
-    span e;
-    while (next_elem(list, &at, &e))
-        if (ieq(e, lit))
+    span elem, name;
+    while (cut(&list, ',', &elem))
+        if (cut(&elem, ';', &name) && ieq(trim(name.p, name.len), lit))
             return true;
     return false;
 }
@@ -130,24 +124,14 @@ static bool digit(char c)
 // "q=0" in any of its spellings excludes it.
 static bool accepts_raw(span list)
 {
-    size_t at = 0;
-    while (at < list.len) {
-        size_t start = at;
-        while (at < list.len && list.p[at] != ',')
-            at++;
-        span elem = {list.p + start, at - start};
-        if (at < list.len)
-            at++;
-        const char *end = elem.p + elem.len;
-        const char *semi = memchr(elem.p, ';', elem.len);
-        span type = trim(elem.p, (size_t)((semi ? semi : end) - elem.p));
-        if (!ieq(type, "application/vnd.ipld.raw"))
+    span elem, part;
+    while (cut(&list, ',', &elem)) {
+        if (!cut(&elem, ';', &part) ||
+            !ieq(trim(part.p, part.len), "application/vnd.ipld.raw"))
             continue;
         bool zero = false;
-        while (semi) {
-            const char *from = semi + 1;
-            semi = memchr(from, ';', (size_t)(end - from));
-            span param = trim(from, (size_t)((semi ? semi : end) - from));
+        while (cut(&elem, ';', &part)) {
+            span param = trim(part.p, part.len);
             if (param.len < 2 || lower((unsigned char)param.p[0]) != 'q' ||
                 param.p[1] != '=')
                 continue;
@@ -228,17 +212,10 @@ static int target(cf_http_req *r, span t, int *format)
         r->probe = true;
     else if (cf_cid_parse(&r->cid, text))
         return 400;
-    size_t at = 0;
-    while (at < query.len) {
-        size_t start = at;
-        while (at < query.len && query.p[at] != '&')
-            at++;
-        span param = {query.p + start, at - start};
-        if (at < query.len)
-            at++;
+    span param;
+    while (cut(&query, '&', &param))
         if (param.len >= 7 && !memcmp(param.p, "format=", 7))
             *format = eq((span){param.p + 7, param.len - 7}, "raw") ? 1 : -1;
-    }
     return 200;
 }
 
