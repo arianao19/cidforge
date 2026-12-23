@@ -134,9 +134,10 @@ static void test_open(void)
         shards += strcmp(e->d_name, ".") && strcmp(e->d_name, "..");
     closedir(d);
     assert(shards == 1024);
-    assert(rmdir(at("tmp")) == 0);
+    assert(rmdir(at("tmp")) == 0 && rmdir(at("blocks/zz")) == 0);
     assert(!cf_store_open(&s, root, true));
     struct stat st;
+    assert(stat(at("blocks/zz"), &st) == 0 && S_ISDIR(st.st_mode));
     assert(stat(at("tmp"), &st) == 0 && S_ISDIR(st.st_mode));
 }
 

@@ -89,8 +89,8 @@ chunks is about 4100 files.
    `add` of the good bytes repairs a store.
 3. All 1024 shards are made, and `blocks/` synced, when the store is
    made; a writer that found a shard just made by another could not tell
-   whether its entry was on disk. A missing shard is made again, and
-   `blocks/` synced.
+   whether its entry was on disk. The next `add`, `block put` or `fetch`
+   makes a missing shard again, and syncs `blocks/`.
 4. Create `tmp/PID.SEQ` with `O_EXCL`, lock it (`F_SETLK`), write, sync.
    On macOS `fsync` stops at the drive's cache: `F_BARRIERFSYNC` here puts
    the bytes on disk before the rename, and `F_FULLFSYNC` on the directory

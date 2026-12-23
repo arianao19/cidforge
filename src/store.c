@@ -340,14 +340,6 @@ int cf_store_put(cf_store *s, const cf_cid *cid, const uint8_t *data,
         return sync_dir(dir) ? CF_OK : CF_E_IO;
     if (err != CF_E_NOTFOUND && err != CF_E_CORRUPT)
         return err; // unreadable
-    bool made;
-    if (!make_dir(dir, &made))
-        return CF_E_IO;
-    if (made) {
-        char blocks[CF_PATH_MAX];
-        if (!path(blocks, "%s/%s", s->root, "blocks") || !sync_dir(blocks))
-            return CF_E_IO;
-    }
     return put_file(s, dir, file, data, len);
 }
 
