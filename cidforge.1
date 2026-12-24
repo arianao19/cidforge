@@ -1,0 +1,117 @@
+.Dd December 24, 2026
+.Dt CIDFORGE 1
+.Os
+.Sh NAME
+.Nm cidforge
+.Nd store files as IPFS blocks and copy them between hosts
+.Sh SYNOPSIS
+.Nm
+.Op Fl -store Ar dir
+.Cm add
+.Op Fl -chunk-size Ar n
+.Ar file | Fl
+.Nm
+.Op Fl -store Ar dir
+.Cm cat
+.Ar cid
+.Nm
+.Op Fl -store Ar dir
+.Cm verify
+.Op Ar cid
+.Nm
+.Op Fl -store Ar dir
+.Cm block get
+.Ar cid
+.Nm
+.Op Fl -store Ar dir
+.Cm block put
+.Op Fl -codec Cm raw | dag-pb
+.Ar file | Fl
+.Nm
+.Op Fl -store Ar dir
+.Cm serve
+.Op Fl -listen Ar host : Ns Ar port
+.Nm
+.Op Fl -store Ar dir
+.Cm fetch
+.Op Fl -timeout Ar seconds
+.Fl -peer Ar host : Ns Ar port ...
+.Ar cid
+.Nm
+.Fl -help | Fl -version
+.Sh DESCRIPTION
+.Nm
+cuts a file into blocks and names each one, and the whole file, by a hash
+of its content: the CID.
+The CIDs are those of
+.Ql ipfs add --cid-version=1 .
+Every read hashes the block again, so a damaged block is never returned.
+.Bl -tag -width Ds
+.It Cm add
+Store a file, or standard input for
+.Ql - ,
+and print its CID.
+Chunks are 1 to 1048576 bytes, 262144 by default.
+Another chunk size gives another CID.
+.It Cm cat
+Write a file to standard output.
+On error the output is a correct prefix of the file.
+.It Cm verify
+Check every block, or those of one file, and list the bad ones.
+Without a
+.Ar cid
+it also removes temporary files left by a crash.
+.It Cm block get , block put
+Read or store a single block.
+.It Cm serve
+Answer requests for blocks over HTTP, on 127.0.0.1:8080 by default.
+.It Cm fetch
+Copy the blocks of a file that are missing or damaged here.
+Peers are asked in the order given, at most 16 of them.
+The timeout, 30 seconds by default, bounds each connect and each response.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width CIDFORGE_STORE
+.It Ev CIDFORGE_STORE
+The store, unless
+.Fl -store
+is given.
+There is no default.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Success.
+.It 1
+Input or output failed, there is no store, or another error.
+.It 2
+Bad arguments.
+.It 3
+Bad data: a block fails its hash or does not decode.
+.It 4
+A block is missing.
+.El
+.Sh EXAMPLES
+Copy a file from the host
+.Ql alice
+through SSH:
+.Bd -literal -offset indent
+alice$ cidforge --store ~/blocks serve
+bob$ ssh -N -L 8080:127.0.0.1:8080 alice &
+bob$ cidforge --store ~/blocks fetch --peer 127.0.0.1:8080 CID
+bob$ cidforge --store ~/blocks cat CID > file
+.Ed
+.Sh SEE ALSO
+.Xr sha256 1 ,
+.Xr ssh 1
+.Sh BUGS
+Blocks cannot be deleted one file at a time.
+Directories are not supported; use
+.Xr tar 1 .
+.Sh SECURITY CONSIDERATIONS
+.Cm serve
+has no encryption and no authentication: whoever reaches it can read every
+block.
+Use SSH or a VPN.
+.Cm fetch
+trusts the CID, not the peer, so take CIDs from a source you trust.

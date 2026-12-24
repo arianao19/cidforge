@@ -48,7 +48,15 @@ tests/test_depth: tests/test_depth.c $(OBJ)
 tests/test_net: tests/test_net.c $(OBJ)
 	$(CC) $(CFLAGS) -o $@ tests/test_net.c $(OBJ:src/net.o=) $(LDLIBS)
 
-.PHONY: test clean fuzz fuzz-run fuzz-replay
+# Packagers set DESTDIR; OpenBSD's pages are in $(PREFIX)/man.
+PREFIX = /usr/local
+MANDIR = $(PREFIX)/share/man
+install: cidforge
+	mkdir -p $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(MANDIR)/man1
+	install -m 755 cidforge $(DESTDIR)$(PREFIX)/bin/cidforge
+	install -m 644 cidforge.1 $(DESTDIR)$(MANDIR)/man1/cidforge.1
+
+.PHONY: install test clean fuzz fuzz-run fuzz-replay
 test: cidforge $(TESTS) tests/test_depth tests/test_net fuzz-replay
 	./tests/test_cid
 	./tests/test_dagpb
