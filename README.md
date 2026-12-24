@@ -335,10 +335,11 @@ All of its jobs passed on 2026-12-24, with FreeBSD 15.2, NetBSD 11.1 and
 OpenBSD 8.0. The tests also passed that day under QEMU with Debian 13's
 cross compilers on 32-bit PowerPC (big-endian), 32-bit ARM and riscv64.
 
-Only compiled against the system's headers, not linked or run, with the
-options under [Build](#build): glibc 2.3.6, 2.7, 2.11 and 2.13, NetBSD 5.2
-and 6.1, and FreeBSD 9.3. macOS
-needs 10.12 for `clock_gettime`.
+With the options under [Build](#build) and each system's own compiler, the
+tests also passed on Debian 4, 5, 6 and 7 (glibc 2.3.6 to 2.13, GCC 4.1 to
+4.7), NetBSD 5.2.3 and 6.1.5, and FreeBSD 9.3, all amd64 under QEMU. Hashing
+was about seven times slower with GCC 4.1 than with 4.4. macOS needs 10.12
+for `clock_gettime`.
 
 ## Files
 
