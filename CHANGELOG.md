@@ -19,3 +19,14 @@ All notable changes are listed here. Dates are UTC. Format: [Keep a Changelog](h
 - `http.c`: hostile-input request and response head parsers; `test_http` checks them by hand and with a fixed-seed fuzz test. `test_peer` plays lying and stalling peers for `test_cli.sh`; `kubo_net.sh` checks fetch and serve against Kubo 0.43.2 in Docker.
 - Windows: Winsock sockets through `os_win.c`.
 - `fuzz/`: libFuzzer harnesses for varints, multihashes, binary and text CIDs, dag-pb, UnixFS, both HTTP head parsers and the file DAG walk, each checking round trips and other invariants; seed corpora; `make fuzz` and `make fuzz-run`. `make test` replays the corpora through `fuzz/standalone.c` on every platform; CI runs each harness for 60 s.
+
+### Changed
+
+- `serve --listen [::]:PORT` takes IPv6 only on every system; Linux and macOS also took IPv4.
+
+### Fixed
+
+- `add`, `block put` and `fetch` made 1024 directories in a directory before refusing it for its `VERSION`.
+- `add` and `block put` created a store even when the input could not be read or was refused.
+- An error of `add` or `fetch` could be printed with the reason of a later `close`.
+- README.md said symbolic links in a store are never followed; one in the place of a shard directory is.

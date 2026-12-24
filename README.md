@@ -91,7 +91,9 @@ cidforge: verify: 812 blocks, all intact
   dag-pb blocks must decode) and prints its CID.
 - `serve` answers block requests over HTTP on `HOST:PORT`, default
   `127.0.0.1:8080`, until it is killed. Port 0 picks a free port; the
-  address is printed to stderr as `listening on HOST:PORT`.
+  address is printed to stderr as `listening on HOST:PORT`. It listens on
+  one address: of a name with several, such as `localhost`, the first that
+  works, so give a numeric one. `[::]` takes IPv6 only, `0.0.0.0` IPv4 only.
 - `fetch` walks the file DAG under CID and copies each block that is
   missing from the store, or fails its hash there, from the peers. Peers
   are asked in the order given; each block is stored only if it hashes to
@@ -182,7 +184,7 @@ over plain HTTP/1.1 on TCP:
   deserialized responses, chunked transfer coding, HTTP/2, TLS.
 
 `fetch` sends `GET /ipfs/{cid}?format=raw` with the raw `Accept` and keeps
-one connection per peer open. It refuses an answer other than 200 or 404 (a 404 is taken as
+one connection per peer open until an answer other than a good block. It refuses an answer other than 200 or 404 (a 404 is taken as
 not found whatever its body), a status outside 100 to 599, in a 200 a
 `Transfer-Encoding`, a missing or malformed `Content-Length`, a length over
 2 MiB, a `Content-Type` other than `application/vnd.ipld.raw`, a short body,
@@ -292,7 +294,9 @@ HTTP/2.
   that counts their inline data, and links with empty names. dag-pb links
   must be sorted by Name.
 - A store holds `VERSION`, `blocks/` with its 1024 shard directories, and
-  `tmp/`. Symbolic links inside it are never followed.
+  `tmp/`. A symbolic link in the place of a block or `VERSION` is not
+  followed. One in the place of a directory is, by all but `verify`, which
+  reports it: do not let others write to the store.
 - Network limits: see [Network](#network).
 - Several processes may add to one store at once: each block is one
   rename. `verify` may run alongside them; it removes only its own temp
