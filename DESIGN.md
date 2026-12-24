@@ -272,3 +272,47 @@ of etherforge's `wirebus/os.h` and `os_win.c` (ISC, same author), plus
 `opendir`/`readdir` over `FindFirstFileW`. Sockets are Winsock, numbered in
 the same space as file handles and told apart by a table, as in wirebus;
 `poll` is `WSAPoll`. POSIX builds never include them.
+
+## Notes for changes
+
+Rules the code relies on:
+
+- Check before making: nothing is written to a directory, and no store is
+  created, until the arguments, the input and `VERSION` are known good.
+- `VERSION` is written last when a store is created, so its presence means
+  the layout is whole.
+- Save `errno` before `close` or `free` when it is still to be printed.
+- A block is reported stored only after its shard directory was synced, also
+  when it was already there.
+- Every wait on a socket has a deadline, read again before each call. Name
+  resolution is the one exception.
+- Where systems differ (`[::]` and IPv4, a flushed `fsync`, the `errno` of
+  `O_NOFOLLOW`), set or handle it in the code; do not rely on a default.
+- No header in `src/` may have the name of a system one (`io.h`): `-Isrc`
+  would hide it on Windows.
+
+Decided, with the reason:
+
+- A directory with `blocks/` but no `VERSION` is taken as a new store: a
+  creation cut short looks the same, and must be able to go on.
+- A link in the place of a shard is followed. Refusing it safely takes
+  `openat` throughout, and the hash already guards the bytes.
+- All 1024 shards are checked at each `add`, `block put` and `fetch`: a few
+  milliseconds a run, and a lost shard comes back.
+- One thread and one block in flight: `fetch` waits for the disk's flush,
+  not the network, on a fast link. On a slow one the round trip per block
+  is the limit; measure before adding a pipeline.
+- `serve` has no sandbox (`pledge`, `unveil`, Capsicum). OpenBSD and NetBSD
+  are not tested; test there before adding one or claiming support.
+
+Making a change:
+
+- A bug fix comes with a test that fails without it.
+- Run `make test` as C11, as C99 and with ASan and UBSan (README.md has the
+  commands). Linux, FreeBSD and Windows run in CI.
+- After a change to `import`, `dagpb`, `cid` or the wire format, also run
+  `tests/kubo_check.sh` and `tests/kubo_net.sh`; they need Docker and are
+  not in CI.
+- A new decoder of untrusted bytes gets a harness and seeds in `fuzz/`.
+- CI actions are pinned to commits. To update one, read what changed, then
+  replace the hash and the tag in its comment.
