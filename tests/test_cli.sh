@@ -6,6 +6,12 @@ set -eu
 work=$(mktemp -d "${TMPDIR:-/tmp}/cidforge-cli.XXXXXX")
 pids=
 cleanup() {
+    status=$?
+    # A failed grep, cmp or test says nothing itself.
+    if test "$status" -ne 0; then
+        echo "test_cli.sh: failed; the last command's stderr:" >&2
+        cat "$work/err" >&2 || true
+    fi
     for pid in $pids; do
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
