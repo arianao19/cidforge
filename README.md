@@ -331,13 +331,13 @@ for 60 s on Ubuntu. On Windows `tests/test_cli.sh`
 skips the read-only store and `/dev/full` checks and says so. There are also
 jobs for OpenBSD, NetBSD, Alpine (musl) and s390x (big-endian, under QEMU).
 
-On 2026-12-24 the tests also passed on Alpine (musl), and under QEMU with
-Debian 13's cross compilers on s390x and 32-bit PowerPC (big-endian), 32-bit
-ARM and riscv64.
+All of its jobs passed on 2026-12-24, with FreeBSD 15.2, NetBSD 11.1 and
+OpenBSD 8.0. The tests also passed that day under QEMU with Debian 13's
+cross compilers on 32-bit PowerPC (big-endian), 32-bit ARM and riscv64.
 
-Only compiled against the system's headers, not linked or run: OpenBSD 8.0
-and NetBSD 11.1 as is; glibc 2.3.6, 2.7, 2.11 and 2.13, NetBSD 5.2 and 6.1,
-and FreeBSD 9.3 with the options under [Build](#build). macOS
+Only compiled against the system's headers, not linked or run, with the
+options under [Build](#build): glibc 2.3.6, 2.7, 2.11 and 2.13, NetBSD 5.2
+and 6.1, and FreeBSD 9.3. macOS
 needs 10.12 for `clock_gettime`.
 
 ## Files

@@ -314,8 +314,8 @@ Things that look like bugs but were left alone:
 - `fetch` has one block in flight. On a fast link the disk flush is the slow
   part. On a slow link it is the round trip, so measure there before adding
   a pipeline.
-- `serve` has no `pledge` or Capsicum. Get the OpenBSD and NetBSD jobs in CI
-  green first.
+- `serve` has no `pledge` or Capsicum. It listens on loopback by default and
+  parses little; add one when somebody runs it exposed.
 
 The version is in `src/cidforge.c`; a release drops its `-dev`.
 
