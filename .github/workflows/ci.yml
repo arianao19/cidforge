@@ -91,7 +91,7 @@ jobs:
       - name: test
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-s390x-linux-gnu qemu-user-static
+          sudo apt-get install -y gcc-s390x-linux-gnu libc6-dev-s390x-cross qemu-user-binfmt
           make test WERROR=-Werror CC="s390x-linux-gnu-gcc -static"
 
   # Native Win32 build with mingw-w64 (UCRT). MSYS2 supplies the compiler,
