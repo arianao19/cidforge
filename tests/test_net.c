@@ -205,10 +205,28 @@ static void port_exclusive(void)
     cf_net_close(l);
 }
 
+// An IPv6 listener takes IPv6 only, whatever the system's default.
+static void v6_only(void)
+{
+    unsigned port;
+    const char *why;
+    int l = cf_net_listen("[::]:0", &port, &why);
+    if (l < 0) {
+        printf("test_net: no IPv6 (%s): its check skipped\n", why);
+        return;
+    }
+    int on = 0;
+    socklen_t len = sizeof on;
+    assert(!getsockopt(l, IPPROTO_IPV6, IPV6_V6ONLY, (void *)&on, &len));
+    assert(on);
+    cf_net_close(l);
+}
+
 int main(void)
 {
     cf_net_init();
     port_exclusive();
+    v6_only();
     respond_deadline();
     fault_count();
     client_deadline();

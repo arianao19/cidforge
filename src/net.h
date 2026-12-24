@@ -26,7 +26,8 @@ void cf_net_close(int fd);
 // HOST:PORT or [V6]:PORT, shorter than CF_ADDR_MAX.
 bool cf_net_addr_valid(const char *addr);
 // A listening socket on HOST:PORT ("[::1]:PORT" for IPv6; port 0 picks
-// one, returned in *port). -1 with *why on failure.
+// one, returned in *port). The first address of a name that works; an IPv6
+// one takes no IPv4. -1 with *why on failure.
 int cf_net_listen(const char *addr, unsigned *port, const char **why);
 
 // Serves raw blocks from s until poll fails; then closes its connections

@@ -158,7 +158,11 @@ int cf_net_listen(const char *addr, unsigned *port, const char **why)
         int one = 1;
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const void *)&one,
                    sizeof one);
-        if (!bind(fd, ai->ai_addr, (socklen_t)ai->ai_addrlen) &&
+        // Whether [::] takes IPv4 too depends on the system: never here.
+        if ((ai->ai_family != AF_INET6 ||
+             !setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, (const void *)&one,
+                         sizeof one)) &&
+            !bind(fd, ai->ai_addr, (socklen_t)ai->ai_addrlen) &&
             !listen(fd, 64) && !prepare(fd))
             break;
         int error = errno;
