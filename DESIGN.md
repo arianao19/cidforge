@@ -273,6 +273,24 @@ of etherforge's `wirebus/os.h` and `os_win.c` (ISC, same author), plus
 the same space as file handles and told apart by a table, as in wirebus;
 `poll` is `WSAPoll`. POSIX builds never include them.
 
+## Compatibility
+
+From the first release on, later versions keep to this:
+
+- A store with `cidforge store 1` stays readable. A change an older cidforge
+  would misread, such as a new hash or codec, gets a new `VERSION`, and the
+  older one then refuses the store without touching it.
+- The same input and options give the same CID. If IPFS or Kubo change their
+  defaults, that becomes an option here, not a new default.
+- Commands, options and exit codes keep their meaning, and so does what goes
+  to stdout, except the reason texts of `verify`. Messages on stderr are for
+  people and may change.
+- The wire is a subset of the public trustless gateway, with nothing of our
+  own in it.
+
+The headers in `src/` are not a stable interface; `make install` leaves them
+out. `test_cli.sh` holds a store written by the first version, byte by byte.
+
 ## Notes for changes
 
 Nothing is made on disk until the arguments, the input and `VERSION` check
@@ -296,8 +314,10 @@ Things that look like bugs but were left alone:
 - `fetch` has one block in flight. On a fast link the disk flush is the slow
   part. On a slow link it is the round trip, so measure there before adding
   a pipeline.
-- `serve` has no `pledge` or Capsicum. Nobody has run cidforge on OpenBSD or
-  NetBSD yet; do that first.
+- `serve` has no `pledge` or Capsicum. Get the OpenBSD and NetBSD jobs in CI
+  green first.
+
+The version is in `src/cidforge.c`; a release drops its `-dev`.
 
 A bug fix needs a test that fails without it, and a new decoder needs a
 harness in `fuzz/`. CI does not run `tests/kubo_check.sh` or

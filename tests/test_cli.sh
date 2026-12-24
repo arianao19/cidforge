@@ -74,6 +74,7 @@ rc 2 cf add --chunk-size 12x "$work/one"
 rc 2 cf block put --codec cbor "$work/one"
 rc 2 cf block frob
 ./cidforge --help | grep -q '^usage: cidforge'
+./cidforge --version | grep -q '^cidforge [0-9]'
 # Reading needs a store; writing makes one.
 rc 1 cf cat "$empty"
 grep -q 'no store at' "$work/err"
@@ -107,6 +108,31 @@ for f in empty one leaf two big; do
     eval "cid=\$$f"
     cf cat "$cid" | cmp - "$work/$f"
 done
+
+# A store as the first version wrote it. Never change these bytes: every
+# later version must read them, and give the same input the same CID.
+v1=$work/v1
+v1cid=bafybeif6p7o3rjqvudy75ck7dzmdfrjolu72xw6s5453neu7cvjjem4e5e
+mkdir -p "$v1/blocks/e5" "$v1/blocks/uz" "$v1/blocks/w7"
+printf 'cidforge store 1\n' >"$v1/VERSION"
+printf 'cidfo' \
+    >"$v1/blocks/uz/bafkreidjmlejw3xe5iqnihfmr6shxvj5qeeyaisxk5ydp3kuaekgpgouzy"
+printf 'rge\n' \
+    >"$v1/blocks/w7/bafkreibmcsac76mp54d73pifkmvllosnpkzyqrwnjaewpvcjqcxt2kyw7u"
+{
+    printf '\022\052\012\044\001\125\022\040\151\142\310\233\156\344\352\040'
+    printf '\324\034\254\217\244\173\325\075\201\011\200\042\127\127\160\067'
+    printf '\355\124\001\024\147\231\324\316\022\000\030\005\022\052\012\044'
+    printf '\001\125\022\040\054\024\200\057\371\217\357\007\375\275\005\123'
+    printf '\052\265\272\115\172\263\210\106\315\110\011\147\324\111\200\257'
+    printf '\075\053\026\375\022\000\030\004\012\010\010\002\030\011\040\005'
+    printf '\040\004'
+} >"$v1/blocks/e5/$v1cid"
+test "$(./cidforge --store "$v1" cat "$v1cid")" = cidforge
+rc 0 ./cidforge --store "$v1" verify
+grep -q ' 3 blocks, all intact' "$work/err"
+test "$(printf 'cidforge\n' |
+    ./cidforge --store "$v1" add --chunk-size 5 -)" = "$v1cid"
 
 # block get and put: the same bytes and CID both ways.
 cf block get "$two" >"$work/node"
