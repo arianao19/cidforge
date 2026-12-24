@@ -301,8 +301,8 @@ there, because the caller is told the block is safe.
 Power loss was simulated on 2026-12-24 with Linux's dm-log-writes: 4,800 cuts
 over ext4 (`data=ordered` and `writeback`), XFS and Btrfs, each dropping a
 random part of the writes since the last flush. No file whose `add` had
-finished was lost, and `verify` found no bad block. With the file sync or the
-directory sync taken out, the same test lost files on all three. Repeat it
+finished was lost, and `verify` found no bad block. With every sync taken out,
+or only the directory sync, the same test lost files on all three. Repeat it
 after touching how `store.c` writes. It assumes a disk that keeps what it has
 flushed, and says nothing about macOS, Windows or the BSDs.
 
