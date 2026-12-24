@@ -343,9 +343,9 @@ for `clock_gettime`.
 
 Filesystems: `add`, `cat`, four writers at once and `verify` worked on ext2,
 ext3, F2FS, JFS, NILFS2, NTFS (ntfs3), tmpfs, overlayfs, ZFS, NFS 3 and 4.2,
-SMB 3, FAT32 and exFAT on Linux, and on HFS+, case-sensitive APFS, FAT32 and
-exFAT on macOS. The test suite passes on all of them but three: on FAT32 and
-exFAT it needs links, FIFOs or file names they do not have, and over SMB a
+SMB 3, FAT32 and exFAT on Linux, and on FAT32 and exFAT on macOS. The store
+and command-line tests pass on these, and on HFS+ and case-sensitive APFS,
+with three exceptions: on FAT32 and exFAT they need links, FIFOs or file names they do not have, and over SMB a
 damaged block cannot be repaired while another program has it open.
 
 After a power loss, what `add` finished is safe only if the system passes
