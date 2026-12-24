@@ -48,7 +48,8 @@ rc() {
 
 # block_file CID [STORE]: the file of a block in the store.
 block_file() {
-    shard=$(printf '%s' "$1" | tail -c 3 | head -c 2)
+    shard=${1%?}
+    shard=${shard#"${shard%??}"}
     echo "${2:-$store}/blocks/$shard/$1"
 }
 
@@ -185,7 +186,7 @@ cf cat "$two" | cmp - "$work/two"
 
 # Truncated: the same.
 chmod u+w "$file"
-head -c 100 "$work/saved" >"$file"
+dd if="$work/saved" of="$file" bs=100 count=1 2>/dev/null
 rc 3 cf cat "$two"
 grep -q "$leaf" "$work/err"
 test "$(cf add "$work/two")" = "$two" # add repairs too
@@ -410,7 +411,7 @@ if command -v curl >/dev/null 2>&1; then
     test "$(code "$u/$two/x?format=raw")" = 400
     test "$(code "http://$honest/")" = 404
     test "$(code -X POST "$u/$leaf?format=raw")" = 405
-    test "$(code -H "X-Big: $(head -c 9000 "$work/big" | od -An -tx1 | tr -d ' \n' | head -c 9000)" "$u/$leaf?format=raw")" = 431
+    test "$(code -H "X-Big: $(printf '%09000d' 0)" "$u/$leaf?format=raw")" = 431
 else
     echo "test_cli.sh: no curl: HTTP header checks skipped"
 fi

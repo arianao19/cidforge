@@ -2,6 +2,9 @@
 #ifdef __APPLE__
 #define _DARWIN_C_SOURCE // mkdtemp is hidden under strict POSIX
 #endif
+#if defined(__NetBSD__) && !defined(_NETBSD_SOURCE)
+#define _NETBSD_SOURCE // symlink is hidden under strict POSIX
+#endif
 #include "dag.h"
 #include "dagpb.h"
 #include "store.h"
