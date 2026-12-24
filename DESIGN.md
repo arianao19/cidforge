@@ -88,9 +88,11 @@ chunks is about 4100 files.
    synced yet. If it fails its hash, go on and replace it: `block put` or
    `add` of the good bytes repairs a store.
 3. All 1024 shards are made, and `blocks/` synced, when the store is
-   made; a writer that found a shard just made by another could not tell
-   whether its entry was on disk. The next `add`, `block put` or `fetch`
-   makes a missing shard again, and syncs `blocks/`.
+   made, before `VERSION` is written; a directory with another `VERSION` is
+   refused before anything is made in it. Why up front: a writer that found
+   a shard just made by another could not tell whether its entry was on
+   disk. The next `add`, `block put` or `fetch` makes a missing shard
+   again, and syncs `blocks/`.
 4. Create `tmp/PID.SEQ` with `O_EXCL`, lock it (`F_SETLK`), write, sync.
    On macOS `fsync` stops at the drive's cache: `F_BARRIERFSYNC` here puts
    the bytes on disk before the rename, and `F_FULLFSYNC` on the directory
@@ -115,7 +117,7 @@ cannot be flushed without write access to it.
 | A block is deleted | `cat` exits 4 naming it; `verify CID` lists it |
 | A file that is not a block appears under `blocks/` | never read as a block; `verify` lists it |
 | Disk full or read-only store | `add` and `block put` exit 1 when they have a block to write (blocks already present need no write); nothing half-written is visible; reads still work |
-| A symbolic link in the store | never followed: block files open with `O_NOFOLLOW`; `verify` reports links in `blocks/` and does not sweep a `tmp/` that is one |
+| A symbolic link in the store | not followed in the place of a block or `VERSION`: both open with `O_NOFOLLOW`; followed in the place of a shard, where the hash still guards what is read; `verify` reports links in `blocks/` and does not sweep a `tmp/` that is one |
 | A FIFO in the place of a block or `VERSION` | opened with `O_NONBLOCK`, so no reader waits on it; not a block, or not a store |
 | Two writers add the same block | each writes its own temp file; both renames give the same content |
 
