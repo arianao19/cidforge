@@ -19,6 +19,9 @@ All notable changes are listed here. Dates are UTC. Format: [Keep a Changelog](h
 - `http.c`: hostile-input request and response head parsers; `test_http` checks them by hand and with a fixed-seed fuzz test. `test_peer` plays lying and stalling peers for `test_cli.sh`; `kubo_net.sh` checks fetch and serve against Kubo 0.43.2 in Docker.
 - Windows: Winsock sockets through `os_win.c`.
 - `fuzz/`: libFuzzer harnesses for varints, multihashes, binary and text CIDs, dag-pb, UnixFS, both HTTP head parsers and the file DAG walk, each checking round trips and other invariants; seed corpora; `make fuzz` and `make fuzz-run`. `make test` replays the corpora through `fuzz/standalone.c` on every platform; CI runs each harness for 60 s.
+- `cidforge --version`, a manual page and `make install`.
+- DESIGN.md says what stays compatible between versions; a store written by the first version is part of the tests.
+- CI jobs for OpenBSD, NetBSD, Alpine and s390x; README.md has the build options for older systems.
 
 ### Changed
 

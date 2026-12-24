@@ -19,6 +19,7 @@ layer for native Windows. No dependencies.
 ```sh
 make            # cidforge
 make test       # unit tests, fuzz test, corpus replay, CLI test
+make install    # cidforge and cidforge(1); PREFIX, MANDIR and DESTDIR are honored
 ```
 
 BSD make and GNU make both work. Variables pass through:
@@ -33,6 +34,15 @@ Windows: mingw-w64 (UCRT64) from an MSYS2 shell, `make test CC=gcc`.
 `fetch` wants Windows 10 version 2004 or later: before it, `WSAPoll` does
 not report a refused connect, which then shows as a timeout. The
 `.exe` is linked statically and needs only system DLLs.
+
+Older systems hide calls the code needs. These options were enough for the
+versions named, and may be for others near them:
+
+```sh
+make CPPFLAGS=-D_GNU_SOURCE LDLIBS=-lrt   # Linux with glibc before 2.17
+make CPPFLAGS=-D_NETBSD_SOURCE            # NetBSD 5.2, 6.1
+make CPPFLAGS=-D__BSD_VISIBLE=1           # FreeBSD 9.3
+```
 
 ### Fuzzing
 
@@ -317,8 +327,17 @@ CI (`.github/workflows/ci.yml`) runs the same on every push: Ubuntu and
 macOS (C11, C99, ASan+UBSan), FreeBSD, and native Windows on GitHub's
 `windows-latest` (mingw-w64 UCRT64, C11 and C99), and each fuzz harness
 for 60 s on Ubuntu. On Windows `tests/test_cli.sh`
-skips the read-only store and `/dev/full` checks and says so. Big-endian
-(s390x): not run; all multi-byte values are built and read a byte at a time.
+skips the read-only store and `/dev/full` checks and says so. There are also
+jobs for OpenBSD, NetBSD, Alpine (musl) and s390x (big-endian, under QEMU).
+
+On 2026-12-24 the tests also passed on Alpine (musl), and under QEMU with
+Debian 13's cross compilers on s390x and 32-bit PowerPC (big-endian), 32-bit
+ARM and riscv64.
+
+Only compiled against the system's headers, not linked or run: OpenBSD 8.0
+and NetBSD 11.1 as is; glibc 2.3.6, 2.7, 2.11 and 2.13, NetBSD 5.2 and 6.1,
+and FreeBSD 9.3 with the options under [Build](#build). macOS
+needs 10.12 for `clock_gettime`.
 
 ## Files
 
@@ -334,12 +353,14 @@ skips the read-only store and `/dev/full` checks and says so. Big-endian
 | `src/http.c`, `src/http.h` | HTTP request and response head parsers |
 | `src/net.c`, `src/net.h` | sockets, `serve` and `fetch` |
 | `src/cidforge.c` | the command |
+| `cidforge.1` | its manual page |
 | `src/os.h`, `src/os_win.c` | POSIX calls and sockets on Windows |
 | `tests/test_*.c`, `tests/test_cli.sh` | tests; `tests/gen.c`, `tests/testgen.h` make the test inputs; `tests/test_peer.c` plays peers that lie |
 | `fuzz/` | libFuzzer harnesses, their seed corpora, `standalone.c` to replay them without libFuzzer |
 | `tests/kubo_check.sh`, `tests/kubo_net.sh` | the Kubo comparisons, formats and network (need Docker; not in `make test`) |
 
-See [DESIGN.md](DESIGN.md) for the on-disk layout and the failure model.
+See [DESIGN.md](DESIGN.md) for the on-disk layout, the failure model and what
+stays compatible between versions.
 
 ## License
 
