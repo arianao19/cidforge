@@ -71,6 +71,17 @@ rc 2 cf block frob
 # Reading needs a store; writing makes one.
 rc 1 cf cat "$empty"
 grep -q 'no store at' "$work/err"
+# Input that cannot be read, or is refused, makes none.
+printf 'not dag-pb' >"$work/junk"
+for input in "$work/no-such-file" "$work"; do
+    rc 1 cf add "$input"
+    rc 1 cf block put "$input"
+done
+rc 3 cf block put --codec dag-pb "$work/junk"
+if test -e "$store"; then
+    echo "a store was made for input that failed" >&2
+    exit 1
+fi
 
 # add prints Kubo's CIDs; from a file and from stdin alike.
 test "$(cf add "$work/empty")" = "$empty"
@@ -96,7 +107,6 @@ cf block get "$two" >"$work/node"
 test "$(cf block put --codec dag-pb "$work/node")" = "$two"
 test "$(cf block put - <"$work/node")" = "$(cf block put --codec raw "$work/node")"
 cf block get "$leaf" | cmp - "$work/leaf"
-printf 'not dag-pb' >"$work/junk"
 rc 3 cf block put --codec dag-pb "$work/junk"
 rc 4 cf block get bafkreidwyr2qhgawv3feo3jpzc7ryriknqkjfmvegclzrc6lgbi6c5dtha
 tests/gen 9 2097153 >"$work/huge"

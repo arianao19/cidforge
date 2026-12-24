@@ -201,32 +201,37 @@ static int cmd_add(int argc, char **argv)
     }
     if (argc != 1)
         return usage("add: want one FILE or -");
-    int code = open_store(true);
-    if (code)
-        return code;
     int fd = open_input(argv[0]);
     if (fd < 0)
         return fail(argv[0], CF_E_IO);
+    // Read before the store is opened: a directory opens but does not read,
+    // and input that fails must not create a store.
+    ssize_t n = cf_read_full(fd, io_buf, sizeof io_buf);
+    if (n < 0)
+        return fail(argv[0], CF_E_IO);
+    int code = open_store(true);
+    if (code)
+        return code;
     cf_import im;
     int err = cf_import_init(&im, (size_t)chunk, CF_LINKS_DEFAULT, put_block,
                              s);
-    ssize_t n = 0;
-    while (!err && (n = cf_read_full(fd, io_buf, sizeof io_buf)) > 0)
+    while (!err && n > 0) {
         err = cf_import_write(&im, io_buf, (size_t)n);
-    int error = errno;
-    if (fd != STDIN_FILENO)
-        close(fd);
-    if (!err && n < 0) {
-        cf_import_free(&im);
-        errno = error;
-        return fail(argv[0], CF_E_IO);
+        if (!err)
+            n = cf_read_full(fd, io_buf, sizeof io_buf);
     }
     cf_cid cid;
     uint64_t size;
-    if (!err)
+    if (!err && !n)
         err = cf_import_finish(&im, &cid, &size);
+    int error = errno;
+    if (fd != STDIN_FILENO)
+        close(fd);
     cf_import_free(&im);
-    if (err) // from the store: reading the input fails above
+    errno = error;
+    if (n < 0)
+        return fail(argv[0], CF_E_IO);
+    if (err) // from the store
         return fail(s->root, err);
     return print_cid(&cid);
 }
@@ -336,9 +341,7 @@ static int block_put(int argc, char **argv)
     }
     if (argc != 1)
         return usage("block put: want one FILE or -");
-    int code = open_store(true);
-    if (code)
-        return code;
+    // The store is opened last: input that fails must not create one.
     int fd = open_input(argv[0]);
     if (fd < 0)
         return fail(argv[0], CF_E_IO);
@@ -358,6 +361,9 @@ static int block_put(int argc, char **argv)
                                  : CF_OK;
     if (err)
         return fail(argv[0], err);
+    int code = open_store(true);
+    if (code)
+        return code;
     cf_cid cid;
     cf_cid_of(&cid, codec, block, (size_t)n);
     if ((err = cf_store_put(s, &cid, block, (size_t)n)))
@@ -462,8 +468,10 @@ static int cmd_fetch(int argc, char **argv)
     w.fetch_ctx = &f;
     uint64_t start = cf_now_ms(), size;
     int err = cf_walk_file(&w, &cid, &size);
+    int error = errno;
     for (size_t i = 0; i < f.npeers; i++)
         cf_net_close(f.peers[i].fd);
+    errno = error; // a close can fail too: FreeBSD gives ECONNRESET
     if (err)
         return fail_cid(&w.bad, err);
     fprintf(stderr,
