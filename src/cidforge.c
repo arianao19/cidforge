@@ -17,6 +17,8 @@
 #include <unistd.h>
 #endif
 
+static const char version_line[] = "cidforge 0.1.0-dev\n";
+
 // Exit codes; README.md lists them too.
 enum {
     EXIT_OK = 0,
@@ -37,7 +39,8 @@ static const char usage_text[] =
     "  serve [--listen HOST:PORT]    serve blocks over HTTP (127.0.0.1:8080)\n"
     "  fetch [--timeout S] --peer HOST:PORT [--peer HOST:PORT]... CID\n"
     "                                copy a file's missing blocks from peers\n"
-    "The store is --store DIR, else $CIDFORGE_STORE.\n";
+    "The store is --store DIR, else $CIDFORGE_STORE.\n"
+    "cidforge --version prints the version.\n";
 
 static const char *command = "cidforge";
 
@@ -492,6 +495,10 @@ int main(int argc, char **argv)
     int i = 1;
     if (i < argc && (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help"))) {
         fputs(usage_text, stdout);
+        return flush_stdout(EXIT_OK);
+    }
+    if (i < argc && !strcmp(argv[i], "--version")) {
+        fputs(version_line, stdout);
         return flush_stdout(EXIT_OK);
     }
     if (i + 1 < argc && !strcmp(argv[i], "--store")) {
