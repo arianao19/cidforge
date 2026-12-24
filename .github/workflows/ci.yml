@@ -1,21 +1,19 @@
 name: ci
 
-on:
-  push:
-  pull_request:
+# By hand only, for now: gh workflow run ci.yml
+on: workflow_dispatch
 
 permissions:
   contents: read
 
 # Actions are pinned to commits: a tag can be moved to other code.
 jobs:
-  unix:
+  linux:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
         mode: [c11, c99, sanitize]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: test

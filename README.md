@@ -323,8 +323,9 @@ HTTP/2.
 | Debian 12, aarch64 (Raspberry Pi) | GCC 12.2 | C11, C99, ASan+UBSan |
 | FreeBSD 15.1, amd64 | clang 19.1 | C11, C99 (BSD make and GNU make), `-m32` C11 and C99, ASan+UBSan |
 
-CI (`.github/workflows/ci.yml`) runs the same on every push: Ubuntu and
-macOS (C11, C99, ASan+UBSan), FreeBSD, and native Windows on GitHub's
+CI (`.github/workflows/ci.yml`) is started by hand, with
+`gh workflow run ci.yml`: Ubuntu (C11, C99, ASan+UBSan), FreeBSD, and
+native Windows on GitHub's
 `windows-latest` (mingw-w64 UCRT64, C11 and C99), and each fuzz harness
 for 60 s on Ubuntu. On Windows `tests/test_cli.sh`
 skips the read-only store and `/dev/full` checks and says so. There are also
