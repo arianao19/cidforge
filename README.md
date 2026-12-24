@@ -341,6 +341,23 @@ tests also passed on Debian 4, 5, 6 and 7 (glibc 2.3.6 to 2.13, GCC 4.1 to
 was about seven times slower with GCC 4.1 than with 4.4. macOS needs 10.12
 for `clock_gettime`.
 
+Filesystems: `add`, `cat`, four writers at once and `verify` worked on ext2,
+ext3, F2FS, JFS, NILFS2, NTFS (ntfs3), tmpfs, overlayfs, ZFS, NFS 3 and 4.2,
+SMB 3, FAT32 and exFAT on Linux, and on HFS+, case-sensitive APFS, FAT32 and
+exFAT on macOS. The test suite passes on all of them but three: on FAT32 and
+exFAT it needs links, FIFOs or file names they do not have, and over SMB a
+damaged block cannot be repaired while another program has it open.
+
+After a power loss, what `add` finished is safe only if the system passes
+`fsync` on to the disk. In simulations ext4, XFS, Btrfs, ZFS on FreeBSD and
+FFS on NetBSD mounted with `-o log` kept everything. These did not:
+
+- FreeBSD UFS, and NetBSD FFS without `log`: `fsync` leaves the data in the
+  disk's write cache. Turn that cache off, or use ZFS or `log`.
+- OpenBSD FFS2: `fsck` can remove files made in the last seconds, whatever
+  program wrote and synced them. Running `sync` after `add` prevented it. The
+  disk's cache is not flushed either.
+
 ## Files
 
 | File | What |

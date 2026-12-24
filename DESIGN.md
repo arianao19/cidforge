@@ -303,8 +303,19 @@ over ext4 (`data=ordered` and `writeback`), XFS and Btrfs, each dropping a
 random part of the writes since the last flush. No file whose `add` had
 finished was lost, and `verify` found no bad block. With every sync taken out,
 or only the directory sync, the same test lost files on all three. Repeat it
-after touching how `store.c` writes. It assumes a disk that keeps what it has
-flushed, and says nothing about macOS, Windows or the BSDs.
+after touching how `store.c` writes.
+
+The BSDs ran under QEMU, whose `blklogwrites` records the same log, 60 or 80
+cuts for each filesystem. With the writes kept in order nothing was lost on
+FreeBSD UFS and ZFS, NetBSD FFS and OpenBSD FFS1. With the disk's cache lost,
+only ZFS and NetBSD's `log` kept everything. OpenBSD FFS2 lost files even in
+order: `fsync` does not write the cylinder group, and `fsck` then takes new
+inodes for unallocated. A C program without cidforge lost 1,375 of 1,500
+synced files that way. NetBSD's `FDISKSYNC` is not used: it needs a descriptor
+open for writing, which a directory never has, and `log` does the job.
+
+A disk that ignores flushes lost files everywhere it was tried. `cat` still
+never returned wrong bytes. macOS and Windows have not been tested.
 
 Save `errno` before a `close` or `free` if it is still to be printed. Set
 socket options whose default differs between systems, as `IPV6_V6ONLY` does.
