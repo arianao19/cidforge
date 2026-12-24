@@ -7,6 +7,7 @@ on:
 permissions:
   contents: read
 
+# Actions are pinned to commits: a tag can be moved to other code.
 jobs:
   unix:
     strategy:
@@ -16,7 +17,7 @@ jobs:
         mode: [c11, c99, sanitize]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: test
         run: |
           case "${{ matrix.mode }}" in
@@ -29,12 +30,12 @@ jobs:
   fuzz:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: fuzz
         run: make fuzz-run FUZZ_TIME=60
       - name: keep the crash
         if: failure()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: fuzz-crash
           path: fuzz/crash-*
@@ -43,9 +44,9 @@ jobs:
   freebsd:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: test
-        uses: vmactions/freebsd-vm@v1
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1
         with:
           usesh: true
           run: |
@@ -67,8 +68,8 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v7
-      - uses: msys2/setup-msys2@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
         with:
           msystem: UCRT64
           update: true
@@ -88,7 +89,7 @@ jobs:
           ! grep -viE '^(kernel32|shell32|ws2_32|api-ms-win-[a-z0-9-]+)\.dll$' dlls.txt
       - name: keep the program
         if: matrix.mode == 'c11'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: cidforge-windows-x86_64
           path: cidforge.exe
