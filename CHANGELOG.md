@@ -25,6 +25,7 @@ All notable changes are listed here. Dates are UTC. Format: [Keep a Changelog](h
 
 ### Changed
 
+- The Makefile passes `-pedantic`; GCC before 4.8 does not know `-Wpedantic`.
 - `serve --listen [::]:PORT` takes IPv6 only on every system; Linux and macOS also took IPv4.
 
 ### Fixed

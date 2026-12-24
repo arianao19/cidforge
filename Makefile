@@ -6,7 +6,7 @@ STD ?= -std=c11
 # system ones. BSD make expands the nested name too.
 LDLIBS_Windows_NT = -static -lws2_32
 LDLIBS ?= $(LDLIBS_$(OS))
-CFLAGS = -O2 $(STD) -Wall -Wextra -Wpedantic $(WERROR) -Isrc -D_FILE_OFFSET_BITS=64 $(CPPFLAGS)
+CFLAGS = -O2 $(STD) -Wall -Wextra -pedantic $(WERROR) -Isrc -D_FILE_OFFSET_BITS=64 $(CPPFLAGS)
 
 OBJ = src/cid.o src/sha256.o src/dagpb.o src/import.o src/fdio.o src/store.o \
 	src/dag.o src/http.o src/os_win.o src/net.o
