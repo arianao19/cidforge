@@ -56,6 +56,46 @@ jobs:
             make clean
             make test WERROR=-Werror CC="cc -m32"
 
+  openbsd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: test
+        uses: vmactions/openbsd-vm@f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3 # v1
+        with:
+          usesh: true
+          run: make test WERROR=-Werror
+
+  netbsd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: test
+        uses: vmactions/netbsd-vm@5957cf330aef2e6ddc63c604364c99ce2e02b91d # v1
+        with:
+          usesh: true
+          run: make test WERROR=-Werror
+
+  musl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: test
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w alpine:3 sh -c \
+            'apk add -q gcc make musl-dev && make test WERROR=-Werror'
+
+  # Big-endian, under QEMU: the kernel runs the s390x programs through it.
+  s390x:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-s390x-linux-gnu qemu-user-static
+          make test WERROR=-Werror CC="s390x-linux-gnu-gcc -static"
+
   # Native Win32 build with mingw-w64 (UCRT). MSYS2 supplies the compiler,
   # make and sh for the test scripts; cidforge.exe needs none of it.
   windows:
