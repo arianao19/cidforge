@@ -141,6 +141,23 @@ static void test_open(void)
     assert(stat(at("tmp"), &st) == 0 && S_ISDIR(st.st_mode));
 }
 
+// A directory with another VERSION is refused before anything is made in it.
+static void test_other_version(void)
+{
+    char dir[1100], sub[1200];
+    cf_store s;
+    struct stat st;
+    snprintf(dir, sizeof dir, "%s/foreign", base);
+    assert(mkdir(dir, 0755) == 0);
+    snprintf(sub, sizeof sub, "%s/VERSION", dir);
+    write_file(sub, "cidforge store 2\n", 17);
+    assert(cf_store_open(&s, dir, true) == CF_E_STORE);
+    snprintf(sub, sizeof sub, "%s/blocks", dir);
+    assert(stat(sub, &st) != 0 && errno == ENOENT);
+    snprintf(sub, sizeof sub, "%s/tmp", dir);
+    assert(stat(sub, &st) != 0 && errno == ENOENT);
+}
+
 static void test_blocks(void)
 {
     cf_store s;
@@ -586,6 +603,7 @@ int main(void)
     testdir_make(base, sizeof base, "cidforge-test-store");
     snprintf(root, sizeof root, "%s/store", base);
     test_open();
+    test_other_version();
     test_blocks();
     test_temp_files();
 #ifndef _WIN32

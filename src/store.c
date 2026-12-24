@@ -222,17 +222,19 @@ int cf_store_open(cf_store *s, const char *root, bool create)
 {
     memset(s, 0, sizeof *s);
     char file[CF_PATH_MAX];
-    int err;
     if (!path(s->root, "%s%s", root, "") ||
         !path(file, "%s/%s", root, "VERSION"))
         return CF_E_IO;
-    if (create && (err = make_layout(s)))
-        return err;
+    // VERSION comes first when opening, so nothing is made in a directory
+    // that is refused, and last when creating, so it names a whole layout.
     char text[sizeof version_text];
     int fd = open(file, READ_FLAGS);
-    if (fd < 0 && errno == ENOENT && create)
-        return put_file(s, root, file, (const uint8_t *)version_text,
-                        sizeof version_text - 1);
+    if (fd < 0 && errno == ENOENT && create) {
+        int err = make_layout(s);
+        return err ? err
+                   : put_file(s, root, file, (const uint8_t *)version_text,
+                              sizeof version_text - 1);
+    }
     if (fd < 0)
         return errno == ENOENT ? CF_E_STORE : CF_E_IO;
     struct stat st;
@@ -253,7 +255,7 @@ int cf_store_open(cf_store *s, const char *root, bool create)
         errno = EINVAL;
         return CF_E_STORE;
     }
-    return CF_OK;
+    return create ? make_layout(s) : CF_OK; // what was lost of it comes back
 }
 
 static int read_block(const char *file, const cf_cid *cid, uint8_t **data,
@@ -261,7 +263,8 @@ static int read_block(const char *file, const cf_cid *cid, uint8_t **data,
 {
     *data = NULL;
     *len = 0;
-    // A link is never followed: a block lies inside the store or nowhere.
+    // A link in the block's place is not followed. One in the shard's place
+    // is: the hash still guards the bytes, and verify reports the link.
     int fd = open(file, READ_FLAGS);
     if (fd < 0)
         return errno == ENOENT ? CF_E_NOTFOUND : is_link(file) ? CF_E_STORE
